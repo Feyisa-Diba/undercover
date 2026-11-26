@@ -1,0 +1,46 @@
+[
+  {
+    "scenario": "capped",
+    "session_id": "durable-dispatch w2d4-durable-capped-a572b779-b9d5-4f04-9e9e-2a84a41c423f",
+    "traces": [
+      {
+        "trace_id": "2f97338bd0c1edd18a563e160d0af61b",
+        "spans": {
+          "score_run": 1,
+          "work_claim": 8,
+          "Durable dispatch: resume": 1
+        }
+      },
+      {
+        "trace_id": "0cd63709b198aeeeeac0907efea34d33",
+        "spans": {
+          "work_claim": 4,
+          "list_claims": 1,
+          "fan_out": 1
+        }
+      }
+    ]
+  },
+  {
+    "scenario": "uncapped",
+    "session_id": "durable-dispatch w2d4-durable-uncapped-b14248a7-ee87-4444-bce1-69eb6b012662",
+    "traces": [
+      {
+        "trace_id": "8e78f29935368841a3c79e32f21ed8b5",
+        "spans": {
+          "score_run": 1,
+          "work_claim": 5,
+          "Durable dispatch: resume": 1
+        }
+      },
+      {
+        "trace_id": "07bcbb22d7bd55330cf950bf6a83148f",
+        "spans": {
+          "work_claim": 3,
+          "fan_out": 1,
+          "list_claims": 1
+        }
+      }
+    ]
+  }
+]

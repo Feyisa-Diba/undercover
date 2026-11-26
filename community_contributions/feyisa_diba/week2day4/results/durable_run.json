@@ -1,0 +1,203 @@
+[
+  {
+    "scenario": "capped",
+    "thread_id": "w2d4-durable-capped-a572b779-b9d5-4f04-9e9e-2a84a41c423f",
+    "settings": {
+      "description": "max_concurrency=2 below the 8 claims sent, the lab's setting",
+      "claims": 8,
+      "concurrency": 2,
+      "delay": 1.5,
+      "stagger": 0.0,
+      "crash_after": 3
+    },
+    "first_exit_code": 137,
+    "resume_exit_code": 0,
+    "checkpoint_before_resume": {
+      "next": [
+        "work_claim",
+        "work_claim",
+        "work_claim",
+        "work_claim",
+        "work_claim",
+        "work_claim",
+        "work_claim",
+        "work_claim"
+      ],
+      "checkpoints": 3,
+      "saved_tasks": [],
+      "unsaved_tasks": [
+        "CLM-1201",
+        "CLM-1202",
+        "CLM-1203",
+        "CLM-1204",
+        "CLM-1205",
+        "CLM-1206",
+        "CLM-1207",
+        "CLM-1208"
+      ],
+      "results_in_state": 0,
+      "scores_in_state": false
+    },
+    "checkpoint_after_resume": {
+      "next": [],
+      "checkpoints": 5,
+      "saved_tasks": [],
+      "unsaved_tasks": [],
+      "results_in_state": 8,
+      "scores_in_state": true
+    },
+    "finished_before_crash": [
+      "CLM-1201",
+      "CLM-1202",
+      "CLM-1203",
+      "CLM-1204"
+    ],
+    "in_flight_at_crash": [
+      "CLM-1205",
+      "CLM-1206"
+    ],
+    "never_started_before_crash": [
+      "CLM-1207",
+      "CLM-1208"
+    ],
+    "saved_in_checkpoint": [],
+    "worked_on_resume": [
+      "CLM-1201",
+      "CLM-1202",
+      "CLM-1203",
+      "CLM-1204",
+      "CLM-1205",
+      "CLM-1206",
+      "CLM-1207",
+      "CLM-1208"
+    ],
+    "checks": {
+      "only_unsaved_tasks_rerun": true,
+      "no_saved_task_rerun": true,
+      "every_claim_has_a_result": true,
+      "no_duplicate_results": true,
+      "score_run_ran_once": true,
+      "scores_cover_every_claim": true
+    },
+    "finished_but_lost": [
+      "CLM-1201",
+      "CLM-1202",
+      "CLM-1203",
+      "CLM-1204"
+    ],
+    "scores": {
+      "claims": 8.0,
+      "decision_accuracy": 1.0,
+      "accuracy": 1.0,
+      "cost_of_mistakes": 0.0,
+      "straight_through": 1.0,
+      "seconds": 6.036832,
+      "slowest_claim": 1.501238,
+      "seconds_per_claim": 1.5007152499999998
+    },
+    "langfuse": {
+      "session_id": "durable-dispatch w2d4-durable-capped-a572b779-b9d5-4f04-9e9e-2a84a41c423f",
+      "trace_ids": [
+        "0cd63709b198aeeeeac0907efea34d33",
+        "2f97338bd0c1edd18a563e160d0af61b"
+      ]
+    }
+  },
+  {
+    "scenario": "uncapped",
+    "thread_id": "w2d4-durable-uncapped-b14248a7-ee87-4444-bce1-69eb6b012662",
+    "settings": {
+      "description": "max_concurrency=8, every claim running at once, finishing one by one",
+      "claims": 8,
+      "concurrency": 8,
+      "delay": 1.0,
+      "stagger": 0.75,
+      "crash_after": 3
+    },
+    "first_exit_code": 137,
+    "resume_exit_code": 0,
+    "checkpoint_before_resume": {
+      "next": [
+        "work_claim",
+        "work_claim",
+        "work_claim",
+        "work_claim",
+        "work_claim"
+      ],
+      "checkpoints": 3,
+      "saved_tasks": [
+        "CLM-1201",
+        "CLM-1202",
+        "CLM-1203"
+      ],
+      "unsaved_tasks": [
+        "CLM-1204",
+        "CLM-1205",
+        "CLM-1206",
+        "CLM-1207",
+        "CLM-1208"
+      ],
+      "results_in_state": 3,
+      "scores_in_state": false
+    },
+    "checkpoint_after_resume": {
+      "next": [],
+      "checkpoints": 5,
+      "saved_tasks": [],
+      "unsaved_tasks": [],
+      "results_in_state": 8,
+      "scores_in_state": true
+    },
+    "finished_before_crash": [
+      "CLM-1201",
+      "CLM-1202",
+      "CLM-1203"
+    ],
+    "in_flight_at_crash": [
+      "CLM-1204",
+      "CLM-1205",
+      "CLM-1206",
+      "CLM-1207",
+      "CLM-1208"
+    ],
+    "never_started_before_crash": [],
+    "saved_in_checkpoint": [
+      "CLM-1201",
+      "CLM-1202",
+      "CLM-1203"
+    ],
+    "worked_on_resume": [
+      "CLM-1204",
+      "CLM-1205",
+      "CLM-1206",
+      "CLM-1207",
+      "CLM-1208"
+    ],
+    "checks": {
+      "only_unsaved_tasks_rerun": true,
+      "no_saved_task_rerun": true,
+      "every_claim_has_a_result": true,
+      "no_duplicate_results": true,
+      "score_run_ran_once": true,
+      "scores_cover_every_claim": true
+    },
+    "finished_but_lost": [],
+    "scores": {
+      "claims": 8.0,
+      "decision_accuracy": 1.0,
+      "accuracy": 1.0,
+      "cost_of_mistakes": 0.0,
+      "straight_through": 1.0,
+      "seconds": 12.070859,
+      "slowest_claim": 6.251671,
+      "seconds_per_claim": 3.6259868749999997
+    },
+    "langfuse": {
+      "session_id": "durable-dispatch w2d4-durable-uncapped-b14248a7-ee87-4444-bce1-69eb6b012662",
+      "trace_ids": [
+        "07bcbb22d7bd55330cf950bf6a83148f",
+        "8e78f29935368841a3c79e32f21ed8b5"
+      ]
+    }
+  }
+]

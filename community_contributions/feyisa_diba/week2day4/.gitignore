@@ -1,0 +1,2 @@
+# Logs written when the live tests run the durable demo
+results/durable_log_test-*.jsonl
