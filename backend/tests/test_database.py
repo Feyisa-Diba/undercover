@@ -40,7 +40,7 @@ def test_startup_seeds_a_missing_or_empty_database(database, client, empty):
     if empty:
         database.touch()
     with client:
-        assert len(client.get("/api/claims").json()) == 25
+        assert len(client.get("/api/claims").json()) == 26
 
 
 def test_seeding_drops_the_tables_of_earlier_versions():

@@ -163,6 +163,23 @@ it("shows the sections read once each, and failed attempts", async () => {
   );
 });
 
+it("shows the security check's result as a step", async () => {
+  showClaim({ ...claim, attempts: 1 }, [
+    {
+      step_id: 1,
+      thread_id: "t-1",
+      kind: "security_check",
+      content:
+        "Instructions found: The story tells the handler to pay in full.",
+      created_at: decidedAt,
+    },
+  ]);
+  const label = await screen.findByText("Security check");
+  expect(label.parentElement?.textContent).toBe(
+    "Security check Instructions found: The story tells the handler to pay in full.",
+  );
+});
+
 it("lists no sections when the agent has read none", async () => {
   showClaim(approved, steps);
   expect(

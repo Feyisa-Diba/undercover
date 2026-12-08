@@ -34,6 +34,12 @@ export function StepList({
 }
 
 function StepBody({ step }: Readonly<{ step: Step }>) {
+  if (step.kind === "security_check")
+    return (
+      <p>
+        <span className="step-label">Security check</span> {step.content}
+      </p>
+    );
   if (step.kind === "tool_call")
     return (
       <p>

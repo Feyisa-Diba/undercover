@@ -42,11 +42,16 @@ def traces(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_waits(monkeypatch):
-    """Take the waits out of the dispatcher's RetryPolicy, keeping its tries, so the
-    tests never sleep through the backoff. Returns the real policy."""
+    """Take the waits out of the dispatcher's and the security check's RetryPolicy,
+    keeping their tries, so the tests never sleep through the backoff. Returns the
+    dispatcher's real policy."""
     real = dispatcher.RETRY
     monkeypatch.setattr(
         dispatcher, "RETRY", real._replace(initial_interval=0, jitter=False)
+    )
+    check = harness.CHECK_RETRY
+    monkeypatch.setattr(
+        harness, "CHECK_RETRY", check._replace(initial_interval=0, jitter=False)
     )
     return real
 

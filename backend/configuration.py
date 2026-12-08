@@ -1,6 +1,7 @@
 """The backend's operations on the claim agent's configuration: its versions, for the
-claim agent and for the Configuration page, and the platform's settings and the
-models allowed, for the Settings page."""
+claim agent and for the Configuration page, the security check's model, which no
+version changes, and the platform's settings and the models allowed, for the Settings
+page."""
 
 from typing import Annotated
 
@@ -11,6 +12,7 @@ from backend.database import now, settings, versions
 from backend.dependencies import AgentOnly, Database, HandlerOnly, senior
 from backend.diffs import diff
 from backend.documents import contents
+from backend.free_models import model_or_free
 from backend.lookups import (
     allowed_models,
     current_settings,
@@ -21,6 +23,7 @@ from backend.models import (
     ClaimAgentVersion,
     Configuration,
     Handler,
+    ModelChoice,
     Settings,
     SettingsPage,
     SettingsValues,
@@ -34,6 +37,10 @@ from backend.scoreboard import expected_answers, scores_of_versions, version_sco
 router = APIRouter()
 
 ChangesTheSettings = Annotated[Handler, Depends(senior("change the settings"))]
+
+# The model that checks each claim for instructions hidden in it, before the claim
+# agent's model sees the claim.
+SECURITY_CHECK_MODEL = ("openai/gpt-6-luna", "none")
 
 
 def with_contents(db: Connection, instructions: str) -> str:
@@ -97,6 +104,17 @@ def get_current_version(db: Database) -> ClaimAgentVersion:
 def get_version(number: int, db: Database) -> ClaimAgentVersion:
     """Get one version of the claim agent: its instructions and its model."""
     return for_the_claim_agent(db, version_row(db, number))
+
+
+@router.get(
+    "/api/security-check/model",
+    operation_id="get_security_check_model",
+    dependencies=[AgentOnly],
+)
+def get_security_check_model() -> ModelChoice:
+    """Get the model that checks claims for instructions, at its reasoning effort."""
+    model, reasoning_effort = model_or_free(*SECURITY_CHECK_MODEL)
+    return ModelChoice(model=model, reasoning_effort=reasoning_effort)
 
 
 @router.get(

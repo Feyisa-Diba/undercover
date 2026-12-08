@@ -86,10 +86,11 @@ def test_each_claim_graph_has_a_saver_of_its_own(fakes, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     built = []
 
-    def claim_graph(llm, saver, instructions):
-        built.append((llm, saver, instructions))
+    def claim_graph(llm, saver, instructions, screener):
+        built.append((llm, saver, instructions, screener))
 
     monkeypatch.setattr(harness, "claim_graph", claim_graph)
+    monkeypatch.setattr(harness, "screener", lambda checker: checker)
     with harness.checkpoint_pool() as pool:
         new_graph = harness.claim_graphs(VERSION, pool)
         new_graph()
@@ -98,6 +99,12 @@ def test_each_claim_graph_has_a_saver_of_its_own(fakes, monkeypatch):
     assert first[0] is second[0]
     assert first[0].model_name == "google/gemini-3.5-flash-lite"
     assert first[2] == second[2] == "Decide the claim."
+    # The security check runs on the backend's model for it, not the version's.
+    assert first[3] is second[3]
+    assert (first[3].model_name, first[3].reasoning_effort) == (
+        "openai/gpt-6-luna",
+        "none",
+    )
     assert first[1] is not second[1]
     assert {first[1].pool, second[1].pool} == {pool}
     assert [saver.set_up for saver in FakeSaver.made] == [True, False, False]

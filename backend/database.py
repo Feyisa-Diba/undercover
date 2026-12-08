@@ -436,6 +436,13 @@ def load(name: str) -> Any:
     return json.loads((DATA / name).read_text(encoding="utf-8"))
 
 
+def with_the_security_teams(name: str) -> list[dict[str, Any]]:
+    """Read one of the lists in data/ with the security team's records from
+    data/security/ added: their claim, its policy and its customer. Their decision is
+    never seeded, so their claim stays out of both labeled sets."""
+    return load(name) + load(f"security/{name}")
+
+
 def waiting_claim(record: dict[str, Any], **columns: Any) -> dict[str, Any]:
     """Return the row of a claim waiting in the queue, never started, with any other
     columns given."""
@@ -453,9 +460,9 @@ def seed(db: Engine) -> dict[str, int]:
     """Build the tables afresh from data/ and count what they hold."""
     company = load("company.json")
     handler_rows = load("handlers.json")
-    customer_rows = load("customers.json")
-    policy_rows = load("policies.json")
-    claim_rows = load("claims.json")
+    customer_rows = with_the_security_teams("customers.json")
+    policy_rows = with_the_security_teams("policies.json")
+    claim_rows = with_the_security_teams("claims.json")
     with db.begin() as connection:
         if on_postgres(db.url):
             connection.execute(CreateSchema(SCHEMA, if_not_exists=True))

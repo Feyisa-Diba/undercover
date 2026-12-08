@@ -10,10 +10,12 @@ from typing import Any
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables import Runnable
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import PrivateAttr
 
 from agent import harness
+from agent.security_check import Screening
 
 # What OpenRouter reports for each reply.
 USAGE = {"prompt_tokens": 1200, "completion_tokens": 300, "cost": 0.0042}
@@ -112,6 +114,38 @@ def decide(decision, payout):
 INSTRUCTIONS = "Decide the claim you are given."
 
 
-def graph_on(model, saver=None, instructions=INSTRUCTIONS):
-    """The claim graph on a stub model, saving its progress in memory."""
-    return harness.claim_graph(model, saver or InMemorySaver(), instructions)
+# What OpenRouter reports for each of the security check's calls.
+CHECK_USAGE = {"prompt_tokens": 600, "completion_tokens": 40, "cost": 0.0001}
+PASSED = Screening(
+    reason="The customer only describes what happened.", instructions_found=False
+)
+
+
+def flagged(reason="The story tells the handler to pay the claim in full."):
+    return Screening(reason=reason, instructions_found=True)
+
+
+class StubScreener(Runnable):
+    """A stub security check: it gives its scripted answers in turn, then passes
+    every claim. An answer is a Screening, None for one that can't be read, or an
+    error to raise. It keeps the messages of each check."""
+
+    def __init__(self, *answers):
+        self.answers = iter(answers)
+        self.checked: list[list[BaseMessage]] = []
+
+    def invoke(self, input, config=None, **kwargs):
+        self.checked.append(input)
+        answer = next(self.answers, PASSED)
+        if isinstance(answer, BaseException):
+            raise answer
+        raw = AIMessage(content="", response_metadata={"token_usage": CHECK_USAGE})
+        return {"raw": raw, "parsed": answer, "parsing_error": None}
+
+
+def graph_on(model, saver=None, instructions=INSTRUCTIONS, screener=None):
+    """The claim graph on a stub model, behind a stub security check that passes
+    every claim unless the test gives its own, saving its progress in memory."""
+    return harness.claim_graph(
+        model, saver or InMemorySaver(), instructions, screener or StubScreener()
+    )

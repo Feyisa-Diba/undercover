@@ -12,7 +12,7 @@ from agent.connection import call
 DecisionKind = Literal["approve", "decline", "refer"]
 APPROVE: DecisionKind = "approve"
 DocumentName = Literal["policy_wording", "claims_manual"]
-StepKind = Literal["tool_call", "tool_result", "message", "reading"]
+StepKind = Literal["security_check", "tool_call", "tool_result", "message", "reading"]
 EvaluationSet = Literal["evaluation", "held_out"]
 RunKind = Literal["dispatch", "evaluation"]
 DISPATCH: RunKind = "dispatch"
@@ -97,6 +97,10 @@ def get_version(number: int) -> dict[str, Any]:
 
 def get_current_version() -> dict[str, Any]:
     return call("GET", "/versions/current")
+
+
+def get_security_check_model() -> dict[str, Any]:
+    return call("GET", "/security-check/model")
 
 
 def search_documents(query: str) -> list[dict[str, Any]]:

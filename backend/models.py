@@ -104,7 +104,9 @@ class DiffLineKind(StrEnum):
 NO_REASONING_EFFORT = "default"
 
 
-StepKind = Literal["tool_call", "tool_result", "message", "reading", "error"]
+StepKind = Literal[
+    "security_check", "tool_call", "tool_result", "message", "reading", "error"
+]
 MOST_AGENTS = 25
 Agents = Annotated[
     int, Field(ge=1, le=MOST_AGENTS, description="How many claim agents work at once")
@@ -532,6 +534,13 @@ class ClaimAgentVersion(BaseModel):
 
     number: int
     instructions: str
+    model: str
+    reasoning_effort: str
+
+
+class ModelChoice(BaseModel):
+    """A model and the reasoning effort it runs at."""
+
     model: str
     reasoning_effort: str
 

@@ -10,7 +10,7 @@ from agent.tests.dispatching import dispatch, new_dispatch
 from agent.tests.failures import fail_once
 from agent.tests.queue_setup import leave_waiting
 from agent.tests.records import claim_of, model_calls_of, steps_of, work_times_of
-from agent.tests.stubs import USAGE, call, decide, graph_on, stub, swarm
+from agent.tests.stubs import CHECK_USAGE, USAGE, call, decide, graph_on, stub, swarm
 from backend.tests.claim_requests import sign_off
 from backend.tests.run_requests import latest_dispatch
 
@@ -19,9 +19,11 @@ def test_each_model_call_and_spell_of_work_is_recorded(client):
     harness.work_claim("CLM-1001", None, graph_on(stub(*decide("approve", 420.0))))
     thread_id = claim_of(client, "CLM-1001")["thread_id"]
     calls = model_calls_of("CLM-1001")
+    check = (CHECK_USAGE["prompt_tokens"], CHECK_USAGE["completion_tokens"])
+    agent = (USAGE["prompt_tokens"], USAGE["completion_tokens"])
     assert [
         (c["input_tokens"], c["output_tokens"], c["cost"], c["run_id"]) for c in calls
-    ] == [(USAGE["prompt_tokens"], USAGE["completion_tokens"], USAGE["cost"], None)] * 2
+    ] == [(*check, CHECK_USAGE["cost"], None)] + [(*agent, USAGE["cost"], None)] * 2
     assert {c["thread_id"] for c in calls} == {thread_id}
     [spell] = work_times_of("CLM-1001")
     assert (spell["thread_id"], spell["run_id"]) == (thread_id, None)
@@ -33,7 +35,8 @@ def test_a_run_records_its_calls_and_spells_and_tags_its_traces(client, traces):
 
     run_id = latest_dispatch(client)["run_id"]
     for claim_id in ("CLM-1001", "CLM-1003"):
-        assert [c["run_id"] for c in model_calls_of(claim_id)] == [run_id] * 2
+        # The security check's call, then the claim agent's two.
+        assert [c["run_id"] for c in model_calls_of(claim_id)] == [run_id] * 3
         assert [w["run_id"] for w in work_times_of(claim_id)] == [run_id]
     assert [t["langfuse_tags"] for t in traces] == [[run_id], [run_id]]
 
@@ -51,11 +54,12 @@ def test_both_attempts_of_a_claim_are_under_the_run(client):
 
     run_id = latest_dispatch(client)["run_id"]
     calls, spells = model_calls_of("CLM-1004"), work_times_of("CLM-1004")
-    assert [c["run_id"] for c in calls] == [run_id] * 3
+    # Each attempt is checked first: check and get_claim, then check and two calls.
+    assert [c["run_id"] for c in calls] == [run_id] * 5
     assert [s["run_id"] for s in spells] == [run_id] * 2
     first, second = (s["thread_id"] for s in spells)
     assert first != second
-    assert [c["thread_id"] for c in calls] == [first, second, second]
+    assert [c["thread_id"] for c in calls] == [first] * 2 + [second] * 3
 
 
 class MovedClock:

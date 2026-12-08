@@ -26,6 +26,7 @@ AGENT = {
     "read_section",
     "get_version",
     "get_current_version",
+    "get_security_check_model",
     "create_dispatch",
     "create_evaluation",
     "create_round_evaluation",

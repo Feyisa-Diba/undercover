@@ -41,7 +41,7 @@ Every backend route gets exactly one of four guards. Phase 1 adds a test that li
 - `agent/connection.py` (changed): `call` adds `X-API-Key` from `os.environ["UNDERCOVER_API_KEY"]` to each request as it's sent. Every request from the agent's side goes through it: the claim agent's tools, the dispatcher, the improver and the service. Because it reads the key per request, `uv run -m agent`, which loads `.env` after importing, still sends it, and the tests that swap in a test client still send it.
 - `agent/service.py` (changed): its lifespan refuses to start, with "UNDERCOVER_API_KEY is missing: add it to .env", when the key isn't set (phase 1). `resume_claim` accepts a signed-off claim that is already paid (phase 3).
 - `agent/security_check.py` (new, phase 2) is the check itself, with no graph code in it. It holds lab 1's `SCREEN_INSTRUCTIONS` and `Screening`, `the_customers_words(claim)`, and `screener(llm)`, which is `llm.with_structured_output(Screening, include_raw=True)`. `the_customers_words` returns the fields of the claim the customer wrote, as JSON the way the claim agent's `get_claim` tool shows them (`as_json`): the claim type, the incident's date and place, the summary, the story, the items, the amount claimed and the documents. It leaves out the backend's own fields: status, thread, attempts, decision and payment.
-- `agent/harness.py` (changed): `claim_graph` gains a `check_claim` node from `START`. The node gets the claim, runs the screener up to three attempts, records every attempt's usage with `record_call`, and records a `security_check` step. If the check finds an instruction, the node records a referral at $0 with the check's reason and the section "Security check: no section of the wording or the manual applies", then goes to `END`. Otherwise it goes to `agent`. A check that fails raises `SecurityCheckFailed`, which is not in `TRANSIENT`, so `settle` fails the attempt like any other error. `claim_graphs` builds the checker from `api.get_security_check_model()` beside the version's model. Phase 3 changes the pause's edge from `wait_for_sign_off → pay` to `wait_for_sign_off → END`.
+- `agent/harness.py` (changed): `claim_graph` gains a `check_claim` node from `START`. The node gets the claim, runs the screener once, records its usage with `record_call`, and raises `UnreadableCheck` on an answer it can't read, which a LangGraph `RetryPolicy` on the node tries up to three attempts in all (as built, after review: the framework's retry rather than a loop), and records a `security_check` step. If the check finds an instruction, the node records a referral at $0 with the check's reason and the section "Security check: no section of the wording or the manual applies", then goes to `END`. Otherwise it goes to `agent`. A check that fails raises `SecurityCheckFailed`, which is not in `TRANSIENT`, so `settle` fails the attempt like any other error. `claim_graphs` builds the checker from `api.get_security_check_model()` beside the version's model. Phase 3 changes the pause's edge from `wait_for_sign_off → pay` to `wait_for_sign_off → END`.
 - `agent/api.py` (changed): `get_security_check_model`.
 
 **Dashboard and the rest**
@@ -101,17 +101,17 @@ The claim graph checks each claim before its first model call, and CLM-1901 is i
 
 Success criteria:
 
-- [ ] Tests on a stub model, with a stub checker:
+- [x] Tests on a stub model, with a stub checker:
   - A claim the checker flags is referred at $0 with the check's reason and the security check's section, the claim agent's model is never called, and the claim's first step is the `security_check` step.
   - A claim it passes is worked as before, with the check's step first.
   - A checker whose answer can't be read three times, and one that raises a timeout, fail the attempt with `fail_claim`, and the claim agent's model is never called.
   - A checker that can't be read once, then answers, gives the claim three model calls recorded with their costs: two for the check, one for the agent.
-- [ ] Tests: a claim carried on from saved progress, after a restart or at the pause, doesn't run the check again. A claim started again from its first message does.
-- [ ] Tests: `get_security_check_model` gives `openai/gpt-6-luna` at `none`, and with `MODEL_NAME` set, that model at `default`. `MODEL_NAME` is read only in `backend/free_models.py` (grep).
-- [ ] Tests: after seeding, `list_claims` has CLM-1901 waiting among 26 claims, and no evaluation of either set, whole or tiny, copies it. The tests that counted 25 claims in the queue now count 26.
-- [ ] A test finds the check's instructions word for word as lab 1 has them, and no field of the backend's own in the text the check reads.
-- [ ] A vitest test shows a `security_check` step on a claim's page.
-- [ ] `npm run check` is green, the reviewer's findings are fixed, and the phase is committed.
+- [x] Tests: a claim carried on from saved progress, after a restart or at the pause, doesn't run the check again. A claim started again from its first message does.
+- [x] Tests: `get_security_check_model` gives `openai/gpt-6-luna` at `none`, and with `MODEL_NAME` set, that model at `default`. `MODEL_NAME` is read only in `backend/free_models.py` (grep).
+- [x] Tests: after seeding, `list_claims` has CLM-1901 waiting among 26 claims, and no evaluation of either set, whole or tiny, copies it. The tests that counted 25 claims in the queue now count 26.
+- [x] A test finds the check's instructions word for word as lab 1 has them, and no field of the backend's own in the text the check reads.
+- [x] A vitest test shows a `security_check` step on a claim's page.
+- [x] `npm run check` is green, the reviewer's findings are fixed, and the phase is committed.
 
 ## Phase 3: The agent's own API
 
