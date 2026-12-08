@@ -69,7 +69,7 @@ CONNECTIONS = 4
 CONNECTION_WAIT = 120
 # Tables of earlier versions, dropped before the others, since on Postgres a foreign
 # key of theirs would stop the tables they refer to being dropped.
-RETIRED = ["todos"]
+RETIRED = ["todos", "reads", "sign_offs", "sections"]
 
 metadata = MetaData()
 
