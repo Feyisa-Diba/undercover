@@ -44,7 +44,7 @@ def test_a_senior_handler_changes_the_settings(client):
     assert page["changes"][1]["spending_limit"] == 0.5
 
 
-def test_a_handler_who_cant_sign_off_over_the_limit_cant_change_them(client):
+def test_a_handler_who_cant_sign_off_over_the_limit_cant_change_them(client, anyone):
     response = change_settings(client, MARCUS, spending_limit=0.75)
     assert response.status_code == 403
     assert response.json()["detail"] == (
@@ -52,7 +52,7 @@ def test_a_handler_who_cant_sign_off_over_the_limit_cant_change_them(client):
         "settings. Marcus Oyelaran can't."
     )
     assert count(settings) == 1
-    unsigned = client.put("/api/settings", json=STARTING)
+    unsigned = anyone.put("/api/settings", json=STARTING)
     assert unsigned.status_code == 401
 
 

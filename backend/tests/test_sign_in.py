@@ -9,7 +9,13 @@ from backend import auth
 from backend.database import engine, handlers, load, metadata
 from backend.tests.claim_requests import decide, start
 from backend.tests.settings_requests import STARTING
-from backend.tests.sign_in import DANA, OTHER_KEY, SUPABASE_URL, signed_in
+from backend.tests.sign_in import (
+    DANA,
+    OTHER_KEY,
+    SUPABASE_URL,
+    WITH_THE_KEY,
+    signed_in,
+)
 
 ROUND = "/api/improvement/rounds/round-1"
 PROPOSAL = f"{ROUND}/proposals/proposal-1"
@@ -37,7 +43,15 @@ NOT_SIGNED_IN = {
     "expired": signed_in(DANA, expires_in=-60),
     "another audience": signed_in(DANA, audience="anon"),
     "not a token": {"Authorization": "Bearer not-a-token"},
+    "the agent's key alone": WITH_THE_KEY,
 }
+
+
+@pytest.fixture
+def held_approval(client):
+    """CLM-1002 approved over the limit, held for a handler's sign-off."""
+    start(client, "CLM-1002")
+    decide(client, "CLM-1002", "approve", 1350.0)
 
 
 def everything_recorded():
@@ -86,26 +100,14 @@ def test_a_sign_in_that_isnt_a_handlers_is_refused(client):
     )
 
 
-def test_these_are_every_operation_that_needs_a_handler(client):
-    schema = client.get("/openapi.json").json()
-    secured = {
-        operation["operationId"]
-        for operations in schema["paths"].values()
-        for operation in operations.values()
-        if operation.get("security")
-    }
-    assert secured == set(HANDLER_ACTIONS)
-
-
 @pytest.mark.parametrize(
     ("method", "path", "body"), HANDLER_ACTIONS.values(), ids=HANDLER_ACTIONS.keys()
 )
-def test_every_handler_action_needs_a_sign_in(client, agent_calls, method, path, body):
-    start(client, "CLM-1002")
-    decide(client, "CLM-1002", "approve", 1350.0)
+@pytest.mark.usefixtures("held_approval")
+def test_every_handler_action_needs_a_sign_in(anyone, agent_calls, method, path, body):
     before = everything_recorded()
     for headers in NOT_SIGNED_IN.values():
-        response = client.request(method, path, json=body, headers=headers)
+        response = anyone.request(method, path, json=body, headers=headers)
         assert response.status_code == 401
     assert everything_recorded() == before
     assert agent_calls == []

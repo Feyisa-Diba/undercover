@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent import api, harness, service
+from agent.connection import MissingKey
 from agent.tests.dispatching import new_dispatch
 from agent.tests.queue_setup import leave_waiting
 from agent.tests.records import claim_of, steps_of
@@ -176,6 +177,16 @@ def test_starting_the_service_stops_the_runs_left_running(client, monkeypatch):
     with TestClient(service.app):
         dispatch = latest_dispatch(client)
         assert (dispatch["run_id"], dispatch["status"]) == (run_id, "stopped")
+
+
+def test_the_service_wont_start_without_the_agents_key(monkeypatch):
+    monkeypatch.delenv("UNDERCOVER_API_KEY")
+    monkeypatch.setattr(service, "checkpoint_pool", lambda: nullcontext(object()))
+    with (
+        pytest.raises(MissingKey, match="UNDERCOVER_API_KEY is missing"),
+        TestClient(service.app),
+    ):
+        pass
 
 
 def test_a_dispatch_works_on_the_current_version(client, serve):

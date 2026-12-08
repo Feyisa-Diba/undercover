@@ -2,7 +2,11 @@
 
 The claims pilot in `docs/PLAN.md`, the harness in `docs/PLAN_HARNESS.md` and durable state in `docs/PLAN_DURABLE.md` are built: all six phases of each are done. The swarm and the scoreboard in `docs/PLAN_SWARM.md` are built too: all six phases are done. The improver and sign-in in `docs/PLAN_IMPROVE.md` are built: all seven phases are done: handlers sign in, the claim agent's configuration is kept in versions, the platform's settings are on a Settings page, a judge grades each evaluated claim's explanation, and a senior handler runs rounds of the improver on the Improvement page, approving or rejecting each change and recipe it proposes. A dispatcher with no model works the queue with up to 25 claim agents at once, on GPT-6 Luna by default, recording the cost and time of every claim, and a Scoreboard scores evaluations on copies of the labeled claims.
 
+The security changes in `docs/PLAN_SECURE.md` are under way. Phase 1 is done: the agent sends its API key, `UNDERCOVER_API_KEY`, in an `X-API-Key` header on every request, and every backend route checks its caller (the agent's key, a signed-in handler, or either for the shared reads), with only `/api/health` open.
+
 ## Running it
+
+- `.env` needs `UNDERCOVER_API_KEY`, a random value such as one from `secrets.token_urlsafe(32)`. Without it the backend refuses every agent request and the agent's service won't start.
 
 - `npm run dev` starts the backend on port 8000, the agent's service on port 8002 and the dashboard on http://localhost:5173. It passes `.env` to the backend and the agent's service, so it needs a `.env`. With `DATABASE_URL` there the backend uses Supabase; the agent's service and `uv run -m agent` always need it, since they save the claim graph's progress there.
 - `npm run seed` rebuilds the database `npm run dev` uses from `data/`, putting every claim back in the queue and emptying the dispatches and evaluations. It also stores the held-out claims and the handlers' decisions on both labeled sets from `data/evals/`, which nothing else reads. It drops the old `todos` table first when it's there. `uv run -m backend.seed` alone never reads `.env` and rebuilds the SQLite file `undercover.db`, as the end-to-end tests do. The backend only seeds a database with no tables, so reseed after pulling a change to the tables.

@@ -1,5 +1,5 @@
 """Signing in as a handler in the tests, with tokens signed by a key pair made here
-in place of Supabase's."""
+in place of Supabase's, and the agent's API key in the tests."""
 
 import time
 
@@ -8,6 +8,17 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from jwt.algorithms import ECAlgorithm
 
 from backend.auth import AUDIENCE
+
+# The agent's API key in the tests.
+AGENT_KEY = "test-agent-key"
+
+
+def with_key(key: str) -> dict[str, str]:
+    """The headers of a request that sends a key as the agent's."""
+    return {"X-API-Key": key}
+
+
+WITH_THE_KEY = with_key(AGENT_KEY)
 
 # The Supabase project the tests stand in for.
 SUPABASE_URL = "https://supabase.test"
