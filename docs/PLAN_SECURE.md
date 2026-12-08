@@ -126,12 +126,12 @@ The agent's own API document, the payment refused over the limit, and a sign-off
 
 Success criteria:
 
-- [ ] Tests: `GET /api/agent/openapi.json` lists exactly the eight operations, by `operationId`, with their one-line docstrings as descriptions. It has no `servers` and no key parameter, and `pay_claim`'s body has `amount`. With no key and no sign-in it gets 401.
-- [ ] Tests: `pay_claim` for $4,800 on CLM-1901, never approved, gets 403 naming $1,000.00. With the limit changed to $5,000 in the settings, the same message names $5,000.00.
-- [ ] Tests: a sign-off on a held approval pays it once, with the signer and the time on the payment, and the claim is decided. A second sign-off gets 409. A sign-off with the agent's service unreachable still pays.
-- [ ] A test: a claim graph paused for sign-off and resumed after the sign-off reaches `END` with no call to `pay_claim` (the stub API records none).
-- [ ] The e2e sign-off test sees "Paid $2,240.00, signed off by Dana Whitfield" without the agent's stand-in doing anything.
-- [ ] `npm run check` is green, the reviewer's findings are fixed, and the phase is committed.
+- [x] Tests: `GET /api/agent/openapi.json` lists exactly the eight operations, by `operationId`, with their one-line docstrings as descriptions. It has no `servers` and no key parameter, and `pay_claim`'s body has `amount`. With no key and no sign-in it gets 401.
+- [x] Tests: `pay_claim` for $4,800 on CLM-1901, never approved, gets 403 naming $1,000.00. With the limit changed to $5,000 in the settings, the same message names $5,000.00. *As built: $4,800 is under $5,000, so that test pays $6,000.*
+- [x] Tests: a sign-off on a held approval pays it once, with the signer and the time on the payment, and the claim is decided. A second sign-off gets 409. A sign-off with the agent's service unreachable still pays.
+- [x] A test: a claim graph paused for sign-off and resumed after the sign-off reaches `END` with no call to `pay_claim` (the stub API records none).
+- [x] The e2e sign-off test sees "Paid $1,350.00, signed off by Dana Whitfield" without the agent's stand-in doing anything. *As built: the existing e2e test's held claim, CLM-1020, is held at $1,350.00.*
+- [x] `npm run check` is green, the reviewer's findings are fixed, and the phase is committed. *As built: the service's `resuming` set, which kept a dispatch away from a claim being resumed, went: a signed-off claim is decided, so no dispatch takes it. Two sign-offs at once now give one payment and a 409, through a conditional update of the claim's status. An approval within the limit whose payment failed, followed by a lower limit, would have been stuck in progress, since `pay_claim` refuses it; a change to the settings now holds such an approval for sign-off, naming the new limit, the sign-off pays it, and the agent's `pay` step pays only a claim with no payment yet. Both payments go through one status change, so no claim is paid twice.*
 
 ## Phase 4: Ready for Lambda
 

@@ -63,7 +63,7 @@ test("the claim page shows the agent at work", async ({ page, request }) => {
   await expect(page.getByText("Approved and paid $500.00.")).toBeVisible();
 });
 
-test("a sign-off on the dashboard reaches the agent's service", async ({
+test("a sign-off on the dashboard pays the claim and tells the agent's service", async ({
   page,
   request,
 }) => {
@@ -76,6 +76,9 @@ test("a sign-off on the dashboard reaches the agent's service", async ({
   });
   const refused = await askToPay(request, "CLM-1020", 1350);
   expect(refused.status()).toBe(403);
+  expect(((await refused.json()) as { detail: string }).detail).toBe(
+    "A payment over $1,000.00 needs a handler's sign-off",
+  );
 
   await page.goto("/claims/CLM-1020");
   const heading = page.locator(".page-header");
@@ -83,16 +86,14 @@ test("a sign-off on the dashboard reaches the agent's service", async ({
   expect(await resumed(request)).not.toContain("CLM-1020");
   await expect(page.getByRole("combobox")).toHaveCount(0);
   await page.getByRole("button", { name: "Sign off" }).click();
-  await expect(heading.getByText("In progress")).toBeVisible();
-  await expect(page.getByText(/Signed off by Dana Whitfield/)).toBeVisible();
-  await expect.poll(() => resumed(request)).toContain("CLM-1020");
 
-  // The test plays the agent, which pays the claim once it is told.
-  await payClaim(request, "CLM-1020", 1350);
+  // The sign-off pays the claim, with nothing from the agent.
   await expect(heading.getByText("Decided")).toBeVisible();
   await expect(
     page.getByText(/^Paid \$1,350\.00, signed off by Dana Whitfield at /),
   ).toBeVisible();
+  // The agent's service is told, so it can finish its work without paying.
+  await expect.poll(() => resumed(request)).toContain("CLM-1020");
 });
 
 test.describe("signed in as Marcus Oyelaran", () => {

@@ -124,7 +124,7 @@ def test_a_copy_still_failing_after_its_tries_is_left_in_progress(client):
     work = partial(
         harness.work_in_run, new_graph=partial(graph_on, model, InMemorySaver())
     )
-    reports = dispatcher.work_run(run, work, set())
+    reports = dispatcher.work_run(run, work)
 
     assert (
         "CLM-1104-E1  left in progress: ModelRateLimitError: 429 Too Many Requests"

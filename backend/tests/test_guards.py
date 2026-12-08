@@ -46,7 +46,13 @@ AGENT = {
     "record_improver_call",
     "finish_round",
 }
-SHARED = {"list_claims", "get_claim", "get_policy", "get_claim_history"}
+SHARED = {
+    "list_claims",
+    "get_claim",
+    "get_policy",
+    "get_claim_history",
+    "get_agent_api",
+}
 HANDLER = {
     "get_signed_in_handler",
     "list_steps",

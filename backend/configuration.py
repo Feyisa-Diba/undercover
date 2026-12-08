@@ -6,9 +6,16 @@ page."""
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import Connection, RowMapping, insert, select
+from sqlalchemy import Connection, RowMapping, insert, select, update
 
-from backend.database import now, settings, versions
+from backend.database import (
+    claims,
+    decisions,
+    now,
+    payments,
+    settings,
+    versions,
+)
 from backend.dependencies import AgentOnly, Database, HandlerOnly, senior
 from backend.diffs import diff
 from backend.documents import contents
@@ -22,11 +29,13 @@ from backend.lookups import (
 from backend.models import (
     ClaimAgentVersion,
     Configuration,
+    DecisionKind,
     Handler,
     ModelChoice,
     Settings,
     SettingsPage,
     SettingsValues,
+    Status,
     VersionDetails,
     VersionScores,
     VersionStatus,
@@ -178,4 +187,31 @@ def change_settings(
             changed_at=now(),
         )
     )
+    hold_over_the_limit(db, request.approval_limit)
     return get_settings(db)
+
+
+def hold_over_the_limit(db: Connection, limit: float) -> None:
+    """Hold for a handler's sign-off every approval in the queue still waiting to be
+    paid with a payout over the approval limit, naming the limit: the agent can't
+    pay it, and no payment over the limit is made without a sign-off. An approval
+    being paid as this runs is either paid first or held, never both."""
+    over = select(decisions.c.claim_id).where(
+        decisions.c.decision == DecisionKind.APPROVE, decisions.c.payout > limit
+    )
+    held = db.execute(
+        update(claims)
+        .where(
+            claims.c.status == Status.IN_PROGRESS,
+            claims.c.evaluation_id.is_(None),
+            claims.c.claim_id.in_(over),
+            claims.c.claim_id.not_in(select(payments.c.claim_id)),
+        )
+        .values(status=Status.WAITING_FOR_SIGN_OFF)
+        .returning(claims.c.claim_id)
+    )
+    db.execute(
+        update(decisions)
+        .where(decisions.c.claim_id.in_(held.scalars().all()))
+        .values(approval_limit=limit)
+    )

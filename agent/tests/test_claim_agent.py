@@ -51,7 +51,7 @@ def test_the_graph():
         ("tools", "wait_for_sign_off", True),
         ("tools", "pay", True),
         ("tools", "__end__", True),
-        ("wait_for_sign_off", "pay", False),
+        ("wait_for_sign_off", "__end__", False),
         ("pay", "__end__", False),
     }
 

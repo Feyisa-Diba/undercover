@@ -108,7 +108,8 @@ def test_stopped_just_after_the_payment_is_recorded(client, monkeypatch):
     graph = graph_on(stub(), saver)
     report = harness.carry_on("CLM-1001", None, graph)
     assert report == "CLM-1001  approve  $420.00"
-    assert payments == [("CLM-1001", 420.0)]
+    # The pay step finds the payment recorded and doesn't send it again.
+    assert payments == []
     assert claim_of(client, "CLM-1001")["payment"] == paid
     thread = harness.thread_of(claim_of(client, "CLM-1001"))
     assert graph.get_state(thread).next == ()

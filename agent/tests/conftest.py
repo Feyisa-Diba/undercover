@@ -84,12 +84,10 @@ def serve(versions_served):
 
 @dataclass
 class HeldRun:
-    """A run the service is working, held open until the test releases it, and the
-    claims being resumed that the service handed the dispatcher."""
+    """A run the service is working, held open until the test releases it."""
 
     working: threading.Event = field(default_factory=threading.Event)
     release: threading.Event = field(default_factory=threading.Event)
-    resuming: list[set[str]] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -101,11 +99,10 @@ def hold_runs(monkeypatch):
         held = HeldRun()
         work_run = service.work_run
 
-        def hold(run, work, resuming):
-            held.resuming.append(resuming)
+        def hold(run, work):
             held.working.set()
             held.release.wait(5)
-            return work_run(run, work, resuming)
+            return work_run(run, work)
 
         monkeypatch.setattr(service, "work_run", hold)
         return held

@@ -9,6 +9,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
 from sqlalchemy import Connection, RowMapping, insert, select, update
 
 from backend import agent_service
+from backend.agent_api import router as agent_api
 from backend.configuration import router as configuration
 from backend.database import (
     claim_view,
@@ -81,6 +82,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="UnderCover", lifespan=lifespan)
+app.include_router(agent_api)
 app.include_router(runs)
 app.include_router(configuration)
 app.include_router(improvement)
@@ -97,6 +99,21 @@ def approval_limit(db: Connection) -> float:
 def plans(db: Connection) -> Plans:
     """Return the plans and add-ons, and the benefits the deductible applies to."""
     return Plans(**db.execute(select(payout_rules.c.plans)).scalar_one())
+
+
+def needs_a_sign_off(limit: float) -> HTTPException:
+    """The 403 for a payment over a limit, which names the limit."""
+    return HTTPException(
+        403, f"A payment over {dollars(limit)} needs a handler's sign-off"
+    )
+
+
+def refuse_over_the_limit(db: Connection, amount: float) -> None:
+    """Refuse any payment over the approval limit, whatever the claim: only a
+    handler's sign-off pays such a payout."""
+    limit = approval_limit(db)
+    if needs_sign_off(amount, limit):
+        raise needs_a_sign_off(limit)
 
 
 def find_claim(db: Connection, claim_id: str) -> RowMapping:
@@ -122,6 +139,35 @@ def set_status(db: Connection, claim_id: str, status: Status) -> None:
     db.execute(
         update(claims).where(claims.c.claim_id == claim_id).values(status=status)
     )
+
+
+def record_payment(
+    db: Connection, claim_id: str, amount: float, before: Status
+) -> bool:
+    """Pay a claim its approved payout now and decide it, if it's still in the status
+    given, and say whether it was. Of two payments at once, only one finds it so."""
+    moved = db.execute(
+        update(claims)
+        .where(claims.c.claim_id == claim_id, claims.c.status == before)
+        .values(status=Status.DECIDED)
+    )
+    if moved.rowcount == 0:
+        return False
+    db.execute(insert(payments).values(claim_id=claim_id, amount=amount, paid_at=now()))
+    return True
+
+
+def paid_or_held(claim: RowMapping, amount: float) -> Claim:
+    """Answer a payment on an approval no longer in progress: the same payment again
+    is done, and a different one, or one on a payout held for sign-off, is refused."""
+    if claim["paid_at"] is not None:
+        if amount == claim["amount"]:
+            return to_claim(claim)
+        raise HTTPException(409, f"Claim {claim['claim_id']} has already been paid")
+    if claim["status"] == Status.WAITING_FOR_SIGN_OFF:
+        # Held under the limit it names, which may since have been raised.
+        raise needs_a_sign_off(claim["approval_limit"])
+    raise HTTPException(409, f"Claim {claim['claim_id']} is not in progress")
 
 
 def started_thread(db: Connection, claim_id: str) -> str:
@@ -383,32 +429,23 @@ def calculate_payout(claim_id: str, request: PayoutRequest, db: Database) -> Pay
     "/api/claims/{claim_id}/payment", operation_id="pay_claim", dependencies=[AgentOnly]
 )
 def pay_claim(claim_id: str, request: PaymentRequest, db: Database) -> Claim:
-    """Pay an approved claim its payout once, unless it needs a handler's sign-off."""
+    """Pay an approved claim its payout once, unless it's over the approval limit."""
+    amount = round(request.amount, 2)
+    refuse_over_the_limit(db, amount)
     claim = find_claim(db, claim_id)
     if claim["decision"] != DecisionKind.APPROVE:
         raise HTTPException(409, f"Claim {claim_id} has not been approved")
-    amount = round(request.amount, 2)
-    if claim["paid_at"] is not None:
-        if amount == claim["amount"]:
-            return to_claim(claim)
-        raise HTTPException(409, f"Claim {claim_id} has already been paid")
-    if claim["status"] == Status.WAITING_FOR_SIGN_OFF:
-        raise HTTPException(
-            403,
-            f"A payout over {dollars(claim['approval_limit'])} needs a handler's "
-            "sign-off",
-        )
-    if amount != claim["payout"]:
-        raise HTTPException(
-            422, f"The amount must be the approved payout of {dollars(claim['payout'])}"
-        )
-    db.execute(
-        insert(payments).values(
-            claim_id=claim_id, amount=claim["payout"], paid_at=now()
-        )
-    )
-    set_status(db, claim_id, Status.DECIDED)
-    return to_claim(find_claim(db, claim_id))
+    if claim["paid_at"] is None and claim["status"] == Status.IN_PROGRESS:
+        if amount != claim["payout"]:
+            raise HTTPException(
+                422,
+                f"The amount must be the approved payout of {dollars(claim['payout'])}",
+            )
+        if record_payment(db, claim_id, claim["payout"], Status.IN_PROGRESS):
+            return to_claim(find_claim(db, claim_id))
+        # Another payment, or a hold for a new limit, came first.
+        claim = find_claim(db, claim_id)
+    return paid_or_held(claim, amount)
 
 
 @app.post("/api/claims/{claim_id}/sign-off", operation_id="sign_off_claim")
@@ -418,20 +455,21 @@ def sign_off_claim(
     db: Database,
     background: BackgroundTasks,
 ) -> Claim:
-    """Sign off a held payout as the handler signed in, so the agent pays it."""
+    """Sign off a held payout as the handler signed in, which pays and decides it."""
     claim = find_claim(db, claim_id)
     if claim["evaluation_id"] is not None:
         raise HTTPException(
             409, f"Claim {claim_id} is a copy in an evaluation and can't be signed off"
         )
-    if claim["status"] != Status.WAITING_FOR_SIGN_OFF:
+    if not record_payment(db, claim_id, claim["payout"], Status.WAITING_FOR_SIGN_OFF):
         raise HTTPException(409, f"Claim {claim_id} is not waiting for sign-off")
     db.execute(
         update(decisions)
         .where(decisions.c.claim_id == claim_id)
         .values(signed_off_by=handler.name, signed_off_at=now())
     )
-    set_status(db, claim_id, Status.IN_PROGRESS)
+    # The agent finishes its work on the claim without paying. The sign-off stands
+    # whether or not the agent's service can be reached.
     background.add_task(agent_service.resume_claim, claim_id)
     return to_claim(find_claim(db, claim_id))
 

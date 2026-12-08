@@ -224,14 +224,19 @@ def call_model(
 
 
 def wait_for_sign_off(state: ClaimState, runtime: Runtime[ClaimContext]) -> None:
-    """Pause until a handler signs off the payout, which the backend records. On
-    resume this runs again from the top, so nothing comes before the interrupt."""
+    """Pause until a handler signs off the payout, which the backend records and pays.
+    On resume this runs again from the top, so nothing comes before the interrupt."""
     interrupt({"claim_id": runtime.context.claim_id})
 
 
 def pay(state: ClaimState, runtime: Runtime[ClaimContext]) -> dict[str, Any]:
-    """Pay the approved payout, which the backend refuses unless it may be paid."""
-    claim = api.pay_claim(runtime.context.claim_id, state["decision"]["payout"])
+    """Pay the approved payout, which the backend refuses unless it may be paid, or
+    carry on past a payment already made: a sign-off pays an approval held when the
+    limit was lowered before the agent could pay it."""
+    claim_id = runtime.context.claim_id
+    claim = api.get_claim(claim_id)
+    if claim["payment"] is None:
+        claim = api.pay_claim(claim_id, state["decision"]["payout"])
     return {"status": claim["status"]}
 
 
@@ -242,8 +247,8 @@ def after_agent(state: ClaimState) -> str:
 
 
 def after_tools(state: ClaimState) -> str:
-    """Go back to the model until a decision is recorded, then pay an approval, after
-    a sign-off if the backend holds it, or stop."""
+    """Go back to the model until a decision is recorded, then pay an approval within
+    the limit, or wait for the sign-off on one the backend holds, or stop."""
     decision, status = state["decision"], state["status"]
     if not decision:
         return AGENT
@@ -282,7 +287,9 @@ def claim_graph(
     builder.add_conditional_edges(CHECK, after_check, [AGENT, END])
     builder.add_conditional_edges(AGENT, after_agent, [TOOLS, END])
     builder.add_conditional_edges(TOOLS, after_tools, [AGENT, PAUSE, PAY, END])
-    builder.add_edge(PAUSE, PAY)
+    # A handler's sign-off pays the claim in the backend, so the pause leads to the
+    # end, and the agent never pays a payout over the limit.
+    builder.add_edge(PAUSE, END)
     builder.add_edge(PAY, END)
     return builder.compile(checkpointer=saver)
 
@@ -401,10 +408,11 @@ def work_claim(
 def carry_on(
     claim_id: str, run_id: str | None, graph: ClaimGraph, tags: Tags = ()
 ) -> str:
-    """Carry a claim in progress on from its saved progress, as the same attempt, and
-    report how it ended. A claim at the pause has been signed off, so it resumes past
-    it. One with nothing saved, stopped before its first step, starts on its own
-    thread; any other carries on, finishing a step whose writes were saved."""
+    """Carry a claim in progress, or one paid at its pause, on from its saved
+    progress, as the same attempt, and report how it ended. A claim at the pause
+    has been signed off and paid, so it resumes past it to the end. One with nothing
+    saved, stopped before its first step, starts on its own thread; any other
+    carries on, finishing a step whose writes were saved."""
     claim = api.get_claim(claim_id)
     saved = graph.get_state(thread_of(claim))
     start: Start = None

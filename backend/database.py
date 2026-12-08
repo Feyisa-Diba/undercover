@@ -169,7 +169,8 @@ decisions = Table(
     Column("section", Text, nullable=False),
     Column("reason", Text, nullable=False),
     Column("decided_at", Text, nullable=False),
-    # The approval limit in force when the decision was recorded.
+    # The approval limit in force when the decision was recorded, or a lower one
+    # that held its unpaid approval for sign-off since.
     Column("approval_limit", Float, nullable=False),
     Column("signed_off_by", Text),
     Column("signed_off_at", Text),
