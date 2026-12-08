@@ -16,3 +16,14 @@
 - `data/`: the business data the backend starts from. The agent never sees `data/evals/`, which holds the answer key.
 
 Python 3.12 with uv, all in the root `pyproject.toml`. Node 26. `.env` holds the OpenRouter key (`OPENROUTER_API_KEY`), the Supabase session pooler connection string (`DATABASE_URL`), the Supabase project's address and publishable key (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`), the handlers' password for browser checks (`HANDLER_PASSWORD`), the agent's API key, which the agent sends in `X-API-Key` and the backend checks (`UNDERCOVER_API_KEY`), the Langfuse keys (`LANGFUSE_SECRET_KEY`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_BASE_URL`), and optionally `JUDGE_URL` and `MODEL_NAME`.
+
+## Deployment
+
+The backend and the dashboard run on AWS Lambda as one package behind a Function URL, with the database on Supabase. The same app also runs on an ordinary web server, and `npm run dev` is unchanged.
+
+- **The dashboard's build:** `npm run build` (`vite build dashboard`) writes the dashboard's static files to `dashboard/dist`, with `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` built in, read from `.env` when there is one and otherwise from the environment.
+- **Serving it:** when `dashboard/dist` exists, the backend serves it at `/` after every API route (`backend/dashboard_files.py`): its files at their own paths, `index.html` for any other path outside `/api/`, and FastAPI's JSON 404 for an unknown `/api/` path. Without the build, the backend serves the API alone.
+- **The package:** `backend/`, `data/` and `dashboard/dist/`, with the packages of the `server` dependency group in `pyproject.toml` built for Linux and Python 3.12. At run time the backend imports nothing from outside the package, reads only its own files and writes none. `npm run check:server` checks that `backend.main` imports with only the `server` group installed, in a temporary environment of its own.
+- **The Lambda handler:** `backend.main.handler`, made with Mangum with the startup hook off (`lifespan="off"`), so nothing seeds the database on Lambda.
+- **A web server** runs `backend.main:app`, for example `uv run uvicorn backend.main:app`.
+- **The environment:** `DATABASE_URL`, at Supabase's transaction pooler on port 6543, `VITE_SUPABASE_URL` and `UNDERCOVER_API_KEY`, and nothing else. When `AWS_LAMBDA_FUNCTION_NAME` is set, as Lambda sets it, the backend opens a connection for each request and keeps none (SQLAlchemy's `NullPool`), with prepared statements off (psycopg's `prepare_threshold=None`), which the transaction pooler needs. On the laptop and on a web server, Postgres keeps its pool of 4.

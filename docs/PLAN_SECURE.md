@@ -145,12 +145,12 @@ The dashboard's build served by the backend, a Lambda handler, a connection per 
 
 Success criteria:
 
-- [ ] A test calls `handler` with a Function URL event (payload format 2.0) for `/api/health` and gets 200 with `{"status": "ok"}`. With a stand-in build in a temporary folder, `/` and `/scoreboard` get its `index.html`, a file in it gets the file, and `/api/nothing` gets a JSON 404.
-- [ ] A test without a build finds `/` answering as today, and `npm run dev` unchanged.
-- [ ] A test with `AWS_LAMBDA_FUNCTION_NAME` set and a Postgres `DATABASE_URL` finds the engine's pool is `NullPool` and its connect arguments have `prepare_threshold=None`. Without the variable, it's the pool of 4.
-- [ ] `npm run build` writes `dashboard/dist` with no warnings, and still does with `.env` moved away and `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` set in the shell. Its JavaScript holds the Supabase address.
-- [ ] `npm run check:server` passes, and `.venv` is unchanged afterwards (`uv pip list` the same before and after).
-- [ ] `npm run check` is green, the reviewer's findings are fixed, and the phase is committed.
+- [x] A test calls `handler` with a Function URL event (payload format 2.0) for `/api/health` and gets 200 with `{"status": "ok"}`. With a stand-in build in a temporary folder, `/` and `/scoreboard` get its `index.html`, a file in it gets the file, and `/api/nothing` gets a JSON 404. *As built: also `POST /api/nothing` and `GET /api` get the JSON 404, a POST-only route asked with GET gets its 405, and a missing file under `/assets/` gets a 404, since the mount never takes `/api` paths.*
+- [x] A test without a build finds `/` answering as today, and `npm run dev` unchanged.
+- [x] A test with `AWS_LAMBDA_FUNCTION_NAME` set and a Postgres `DATABASE_URL` finds the engine's pool is `NullPool` and its connect arguments have `prepare_threshold=None`. Without the variable, it's the pool of 4.
+- [x] `npm run build` writes `dashboard/dist` with no warnings, and still does with `.env` moved away and `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` set in the shell. Its JavaScript holds the Supabase address. *As built: the libraries are split into chunks of their own, the largest 219 kB, since one 551 kB chunk printed Vite's size warning. With `.env` moved away the build held the shell's stand-in address.*
+- [x] `npm run check:server` passes, and `.venv` is unchanged afterwards (`uv pip list` the same before and after). *As built: it installed 27 packages in its own environment, and `uv pip list` was identical before and after.*
+- [x] `npm run check` is green, the reviewer's findings are fixed, and the phase is committed. *As built: the package built as the lab builds it is 20.3 MB zipped and 72.7 MB unzipped.*
 
 ## Phase 5: The live checks and the documents
 

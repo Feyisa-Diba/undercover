@@ -7,6 +7,9 @@
 - Python: ruff (lint and format), pyright, and pytest with 80% coverage
 - TypeScript: ESLint, Prettier, tsc, and vitest with 80% coverage
 - Playwright end-to-end tests
+- The server check, `npm run check:server`: the backend imports with only the `server` dependency group installed, in a temporary environment that leaves `.venv` alone
+
+`npm run build` builds the dashboard into `dashboard/dist`, which the backend then serves at `/`, as it does on Lambda (`docs/TECH_STACK.md`, Deployment).
 
 The checks need no network and never read `.env`: the tests use SQLite, a stub model, and stand-ins for Langfuse, the agent's service, Supabase Auth and the judge. The end-to-end tests sign in through the Auth stand-in with a test password. Tables and connections on Supabase can be checked through the Supabase MCP server, which is read-only.
 

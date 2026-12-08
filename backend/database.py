@@ -403,7 +403,14 @@ def on_postgres(url: URL) -> bool:
 @cache
 def engine_for(url: URL) -> Engine:
     """Open a database: Postgres with at most CONNECTIONS connections, waiting up to
-    CONNECTION_WAIT seconds for one, or SQLite with a connection for each request."""
+    CONNECTION_WAIT seconds for one, or SQLite with a connection for each request.
+    On Lambda, Postgres opens a connection for each request and keeps none, since
+    each copy of the function would hold its own, with prepared statements off for
+    Supabase's transaction pooler."""
+    if on_postgres(url) and os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        return create_engine(
+            url, poolclass=NullPool, connect_args={"prepare_threshold": None}
+        )
     if on_postgres(url):
         return create_engine(
             url,

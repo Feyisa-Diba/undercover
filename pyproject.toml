@@ -69,6 +69,11 @@ max-complexity = 10
 testpaths = ["backend", "agent"]
 pythonpath = ["."]
 addopts = "--import-mode=importlib --cov --cov-report=term-missing"
+# Mangum asks for the event loop as the handler is made, as main.py is imported,
+# which Python 3.12 warns about when there's none yet; on Lambda it then makes one.
+filterwarnings = [
+    "ignore:There is no current event loop:DeprecationWarning:mangum.adapter",
+]
 
 [tool.coverage.run]
 source = ["backend", "agent"]

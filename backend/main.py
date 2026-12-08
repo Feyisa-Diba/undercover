@@ -6,11 +6,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from mangum import Mangum
 from sqlalchemy import Connection, RowMapping, insert, select, update
 
 from backend import agent_service
 from backend.agent_api import router as agent_api
 from backend.configuration import router as configuration
+from backend.dashboard_files import serve_dashboard
 from backend.database import (
     claim_view,
     claims,
@@ -492,3 +494,9 @@ def fail_claim(claim_id: str, request: FailureRequest, db: Database) -> Claim:
     )
     set_status(db, claim_id, status)
     return to_claim(find_claim(db, claim_id))
+
+
+# The dashboard's build goes after every route, and Lambda runs the app through
+# Mangum without its startup hook, so nothing seeds the database there.
+serve_dashboard(app)
+handler = Mangum(app, lifespan="off")
