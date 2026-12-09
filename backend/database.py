@@ -69,7 +69,7 @@ CONNECTIONS = 4
 CONNECTION_WAIT = 120
 # Tables of earlier versions, dropped before the others, since on Postgres a foreign
 # key of theirs would stop the tables they refer to being dropped.
-RETIRED = ["todos"]
+RETIRED = ["todos", "reads", "sign_offs", "sections"]
 
 metadata = MetaData()
 
@@ -169,7 +169,8 @@ decisions = Table(
     Column("section", Text, nullable=False),
     Column("reason", Text, nullable=False),
     Column("decided_at", Text, nullable=False),
-    # The approval limit in force when the decision was recorded.
+    # The approval limit in force when the decision was recorded, or a lower one
+    # that held its unpaid approval for sign-off since.
     Column("approval_limit", Float, nullable=False),
     Column("signed_off_by", Text),
     Column("signed_off_at", Text),
@@ -402,7 +403,14 @@ def on_postgres(url: URL) -> bool:
 @cache
 def engine_for(url: URL) -> Engine:
     """Open a database: Postgres with at most CONNECTIONS connections, waiting up to
-    CONNECTION_WAIT seconds for one, or SQLite with a connection for each request."""
+    CONNECTION_WAIT seconds for one, or SQLite with a connection for each request.
+    On Lambda, Postgres opens a connection for each request and keeps none, since
+    each copy of the function would hold its own, with prepared statements off for
+    Supabase's transaction pooler."""
+    if on_postgres(url) and os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        return create_engine(
+            url, poolclass=NullPool, connect_args={"prepare_threshold": None}
+        )
     if on_postgres(url):
         return create_engine(
             url,
@@ -436,6 +444,13 @@ def load(name: str) -> Any:
     return json.loads((DATA / name).read_text(encoding="utf-8"))
 
 
+def with_the_security_teams(name: str) -> list[dict[str, Any]]:
+    """Read one of the lists in data/ with the security team's records from
+    data/security/ added: their claim, its policy and its customer. Their decision is
+    never seeded, so their claim stays out of both labeled sets."""
+    return load(name) + load(f"security/{name}")
+
+
 def waiting_claim(record: dict[str, Any], **columns: Any) -> dict[str, Any]:
     """Return the row of a claim waiting in the queue, never started, with any other
     columns given."""
@@ -453,9 +468,9 @@ def seed(db: Engine) -> dict[str, int]:
     """Build the tables afresh from data/ and count what they hold."""
     company = load("company.json")
     handler_rows = load("handlers.json")
-    customer_rows = load("customers.json")
-    policy_rows = load("policies.json")
-    claim_rows = load("claims.json")
+    customer_rows = with_the_security_teams("customers.json")
+    policy_rows = with_the_security_teams("policies.json")
+    claim_rows = with_the_security_teams("claims.json")
     with db.begin() as connection:
         if on_postgres(db.url):
             connection.execute(CreateSchema(SCHEMA, if_not_exists=True))

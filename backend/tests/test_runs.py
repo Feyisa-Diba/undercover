@@ -131,13 +131,14 @@ def test_finishing_a_dispatch_sums_up_its_claims(client):
     assert dispatch["status"] == "finished"
     assert dispatch["finished_at"]
     assert dispatch["seconds"] >= 0
+    # CLM-1002's sign-off paid it, so it's approved.
     assert dispatch["summary"] == {
-        "approved": 2,
+        "approved": 3,
         "declined": 1,
         "referred": 1,
         "waiting_for_sign_off": [{"claim_id": "CLM-1008", "payout": 2240.0}],
         "left_for_handler": ["CLM-1016"],
-        "unfinished": ["CLM-1012", "CLM-1002", "CLM-1005"],
+        "unfinished": ["CLM-1012", "CLM-1005"],
     }
     assert latest_dispatch(client) == dispatch
     again = finish(client, run_id)

@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 
 def resume_claim(claim_id: str) -> None:
-    """Ask the agent to pick a claim back up after its sign-off."""
+    """Ask the agent to finish its work on a claim its sign-off has paid."""
     try:
         agent.post(f"/claims/{claim_id}/resume").raise_for_status()
     except httpx.HTTPError as error:  # the sign-off stands without the agent

@@ -1,10 +1,8 @@
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import Column, MetaData, Table, Text, inspect
 from sqlalchemy.pool import QueuePool
 
 from backend.database import RETIRED, engine, location, seed
-from backend.main import app
 
 SUPABASE = "postgresql://postgres.ref:secret@pooler.example.com:5432/db"
 
@@ -37,12 +35,12 @@ def test_sqlite_is_used_otherwise(database):
 
 
 @pytest.mark.parametrize("empty", [False, True])
-def test_startup_seeds_a_missing_or_empty_database(database, empty):
+def test_startup_seeds_a_missing_or_empty_database(database, client, empty):
     database.unlink()
     if empty:
         database.touch()
-    with TestClient(app) as client:
-        assert len(client.get("/api/claims").json()) == 25
+    with client:
+        assert len(client.get("/api/claims").json()) == 26
 
 
 def test_seeding_drops_the_tables_of_earlier_versions():

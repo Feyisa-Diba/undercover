@@ -12,7 +12,7 @@ from agent import api, dispatcher, harness
 from agent.tests.dispatching import dispatch
 from agent.tests.queue_setup import leave_waiting
 from agent.tests.records import claim_of, evaluations, model_calls_of, work_times_of
-from agent.tests.stubs import decide, graph_on, stub, swarm
+from agent.tests.stubs import CHECK_USAGE, decide, graph_on, stub, swarm
 from backend.tests.run_requests import latest_dispatch, queue
 
 TINY = ["CLM-1007", "CLM-1015", "CLM-1017", "CLM-1020", "CLM-1021"]
@@ -57,7 +57,8 @@ def test_an_evaluation_through_the_service(client, serve):
     seconds = sum(w["seconds"] for i in copies for w in work_times_of(i))
     assert measures["model_cost_per_claim"] == pytest.approx(cost / 5)
     assert measures["seconds_per_claim"] == pytest.approx(seconds / 5)
-    assert cost == pytest.approx(0.0042 * 8)
+    # Eight calls of the claim agents, and a check on each of the six attempts.
+    assert cost == pytest.approx(0.0042 * 8 + CHECK_USAGE["cost"] * 6)
 
 
 def test_a_dispatch_leaves_an_evaluations_copies_alone(client):
@@ -123,7 +124,7 @@ def test_a_copy_still_failing_after_its_tries_is_left_in_progress(client):
     work = partial(
         harness.work_in_run, new_graph=partial(graph_on, model, InMemorySaver())
     )
-    reports = dispatcher.work_run(run, work, set())
+    reports = dispatcher.work_run(run, work)
 
     assert (
         "CLM-1104-E1  left in progress: ModelRateLimitError: 429 Too Many Requests"

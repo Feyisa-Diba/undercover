@@ -6,10 +6,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from mangum import Mangum
 from sqlalchemy import Connection, RowMapping, insert, select, update
 
 from backend import agent_service
+from backend.agent_api import router as agent_api
 from backend.configuration import router as configuration
+from backend.dashboard_files import serve_dashboard
 from backend.database import (
     claim_view,
     claims,
@@ -27,7 +30,14 @@ from backend.database import (
     steps,
     work_times,
 )
-from backend.dependencies import Database, SignedIn, senior
+from backend.dependencies import (
+    AgentOnly,
+    AgentOrHandler,
+    Database,
+    HandlerOnly,
+    SignedIn,
+    senior,
+)
 from backend.documents import search, sections, titles
 from backend.improvement import router as improvement
 from backend.lookups import CLAIM_NOT_FOUND, current_settings, run_row
@@ -74,6 +84,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="UnderCover", lifespan=lifespan)
+app.include_router(agent_api)
 app.include_router(runs)
 app.include_router(configuration)
 app.include_router(improvement)
@@ -90,6 +101,21 @@ def approval_limit(db: Connection) -> float:
 def plans(db: Connection) -> Plans:
     """Return the plans and add-ons, and the benefits the deductible applies to."""
     return Plans(**db.execute(select(payout_rules.c.plans)).scalar_one())
+
+
+def needs_a_sign_off(limit: float) -> HTTPException:
+    """The 403 for a payment over a limit, which names the limit."""
+    return HTTPException(
+        403, f"A payment over {dollars(limit)} needs a handler's sign-off"
+    )
+
+
+def refuse_over_the_limit(db: Connection, amount: float) -> None:
+    """Refuse any payment over the approval limit, whatever the claim: only a
+    handler's sign-off pays such a payout."""
+    limit = approval_limit(db)
+    if needs_sign_off(amount, limit):
+        raise needs_a_sign_off(limit)
 
 
 def find_claim(db: Connection, claim_id: str) -> RowMapping:
@@ -115,6 +141,35 @@ def set_status(db: Connection, claim_id: str, status: Status) -> None:
     db.execute(
         update(claims).where(claims.c.claim_id == claim_id).values(status=status)
     )
+
+
+def record_payment(
+    db: Connection, claim_id: str, amount: float, before: Status
+) -> bool:
+    """Pay a claim its approved payout now and decide it, if it's still in the status
+    given, and say whether it was. Of two payments at once, only one finds it so."""
+    moved = db.execute(
+        update(claims)
+        .where(claims.c.claim_id == claim_id, claims.c.status == before)
+        .values(status=Status.DECIDED)
+    )
+    if moved.rowcount == 0:
+        return False
+    db.execute(insert(payments).values(claim_id=claim_id, amount=amount, paid_at=now()))
+    return True
+
+
+def paid_or_held(claim: RowMapping, amount: float) -> Claim:
+    """Answer a payment on an approval no longer in progress: the same payment again
+    is done, and a different one, or one on a payout held for sign-off, is refused."""
+    if claim["paid_at"] is not None:
+        if amount == claim["amount"]:
+            return to_claim(claim)
+        raise HTTPException(409, f"Claim {claim['claim_id']} has already been paid")
+    if claim["status"] == Status.WAITING_FOR_SIGN_OFF:
+        # Held under the limit it names, which may since have been raised.
+        raise needs_a_sign_off(claim["approval_limit"])
+    raise HTTPException(409, f"Claim {claim['claim_id']} is not in progress")
 
 
 def started_thread(db: Connection, claim_id: str) -> str:
@@ -166,7 +221,7 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/api/claims", operation_id="list_claims")
+@app.get("/api/claims", operation_id="list_claims", dependencies=[AgentOrHandler])
 def list_claims(db: Database) -> list[ClaimSummary]:
     """List every claim in the queue, in id order, leaving out evaluations' copies."""
     query = claim_view.where(claims.c.evaluation_id.is_(None))
@@ -174,19 +229,29 @@ def list_claims(db: Database) -> list[ClaimSummary]:
     return [to_summary(row) for row in rows]
 
 
-@app.get("/api/claims/{claim_id}", operation_id="get_claim")
+@app.get(
+    "/api/claims/{claim_id}", operation_id="get_claim", dependencies=[AgentOrHandler]
+)
 def get_claim(claim_id: str, db: Database) -> Claim:
     """Get one claim in full: the story, the items claimed and the documents."""
     return to_claim(find_claim(db, claim_id))
 
 
-@app.get("/api/policies/{policy_id}", operation_id="get_policy")
+@app.get(
+    "/api/policies/{policy_id}",
+    operation_id="get_policy",
+    dependencies=[AgentOrHandler],
+)
 def get_policy(policy_id: str, db: Database) -> Policy:
     """Get a policy: the plan, add-ons, purchase date, trip and travelers."""
     return find_policy(db, policy_id)
 
 
-@app.get("/api/customers/{customer_id}/claims", operation_id="get_claim_history")
+@app.get(
+    "/api/customers/{customer_id}/claims",
+    operation_id="get_claim_history",
+    dependencies=[AgentOrHandler],
+)
 def get_claim_history(customer_id: str, db: Database) -> list[PreviousClaim]:
     """Get a customer's earlier claims, with the outcome and the amount paid."""
     query = select(customers.c.record).where(customers.c.customer_id == customer_id)
@@ -196,7 +261,9 @@ def get_claim_history(customer_id: str, db: Database) -> list[PreviousClaim]:
     return [PreviousClaim(**claim) for claim in record["previous_claims"]]
 
 
-@app.get("/api/documents/search", operation_id="search_documents")
+@app.get(
+    "/api/documents/search", operation_id="search_documents", dependencies=[AgentOnly]
+)
 def search_documents(
     query: Annotated[str, Query(min_length=1)], db: Database
 ) -> list[SectionMatch]:
@@ -204,7 +271,11 @@ def search_documents(
     return search(db, query)
 
 
-@app.get("/api/documents/{document}/sections/{number}", operation_id="read_section")
+@app.get(
+    "/api/documents/{document}/sections/{number}",
+    operation_id="read_section",
+    dependencies=[AgentOnly],
+)
 def read_section(document: DocumentName, number: int, db: Database) -> Section:
     """Read one section of the policy wording or the claims manual in full."""
     for section in sections(db, document):
@@ -220,7 +291,9 @@ def get_signed_in_handler(handler: SignedIn) -> Handler:
     return handler
 
 
-@app.post("/api/claims/{claim_id}/start", operation_id="start_claim")
+@app.post(
+    "/api/claims/{claim_id}/start", operation_id="start_claim", dependencies=[AgentOnly]
+)
 def start_claim(claim_id: str, request: StartRequest, db: Database) -> Claim:
     """Start work on a waiting claim, which moves it to in progress."""
     claim = find_claim(db, claim_id)
@@ -240,14 +313,20 @@ def start_claim(claim_id: str, request: StartRequest, db: Database) -> Claim:
     return to_claim(find_claim(db, claim_id))
 
 
-@app.post("/api/claims/{claim_id}/steps", operation_id="record_step")
+@app.post(
+    "/api/claims/{claim_id}/steps", operation_id="record_step", dependencies=[AgentOnly]
+)
 def record_step(claim_id: str, request: StepRequest, db: Database) -> Step:
     """Record one step of the agent's work on a claim."""
     thread_id = started_thread(db, claim_id)
     return add_step(db, claim_id, thread_id, request.kind, request.content)
 
 
-@app.post("/api/claims/{claim_id}/model-calls", operation_id="record_model_call")
+@app.post(
+    "/api/claims/{claim_id}/model-calls",
+    operation_id="record_model_call",
+    dependencies=[AgentOnly],
+)
 def record_model_call(
     claim_id: str, request: ModelCallRequest, db: Database
 ) -> ModelCall:
@@ -267,7 +346,11 @@ def record_model_call(
     return ModelCall(**db.execute(query).mappings().one())
 
 
-@app.post("/api/claims/{claim_id}/work-times", operation_id="record_work_time")
+@app.post(
+    "/api/claims/{claim_id}/work-times",
+    operation_id="record_work_time",
+    dependencies=[AgentOnly],
+)
 def record_work_time(claim_id: str, request: WorkTimeRequest, db: Database) -> WorkTime:
     """Record one spell of the agent's work on a started claim, ending now."""
     thread_id = started_thread(db, claim_id)
@@ -287,7 +370,11 @@ def record_work_time(claim_id: str, request: WorkTimeRequest, db: Database) -> W
     return WorkTime(**db.execute(query).mappings().one())
 
 
-@app.get("/api/claims/{claim_id}/steps", operation_id="list_steps")
+@app.get(
+    "/api/claims/{claim_id}/steps",
+    operation_id="list_steps",
+    dependencies=[HandlerOnly],
+)
 def list_steps(claim_id: str, db: Database) -> list[Step]:
     """List the steps of the agent's work on a claim, in order."""
     find_claim(db, claim_id)
@@ -295,7 +382,11 @@ def list_steps(claim_id: str, db: Database) -> list[Step]:
     return [Step(**row) for row in db.execute(query).mappings()]
 
 
-@app.post("/api/claims/{claim_id}/decision", operation_id="record_decision")
+@app.post(
+    "/api/claims/{claim_id}/decision",
+    operation_id="record_decision",
+    dependencies=[AgentOnly],
+)
 def record_decision(claim_id: str, request: DecisionRequest, db: Database) -> Claim:
     """Record a claim's decision once; an approval waits to be paid or signed off."""
     claim = find_claim(db, claim_id)
@@ -325,41 +416,38 @@ def record_decision(claim_id: str, request: DecisionRequest, db: Database) -> Cl
     return to_claim(find_claim(db, claim_id))
 
 
-@app.post("/api/claims/{claim_id}/payout", operation_id="calculate_payout")
+@app.post(
+    "/api/claims/{claim_id}/payout",
+    operation_id="calculate_payout",
+    dependencies=[AgentOnly],
+)
 def calculate_payout(claim_id: str, request: PayoutRequest, db: Database) -> Payout:
     """Work out an approval's payout with UnderCover's payout rules; records nothing."""
     policy = find_policy(db, to_claim(find_claim(db, claim_id)).policy_id)
     return work_out_payout(policy, plans(db), request, approval_limit(db))
 
 
-@app.post("/api/claims/{claim_id}/payment", operation_id="pay_claim")
+@app.post(
+    "/api/claims/{claim_id}/payment", operation_id="pay_claim", dependencies=[AgentOnly]
+)
 def pay_claim(claim_id: str, request: PaymentRequest, db: Database) -> Claim:
-    """Pay an approved claim its payout once, unless it needs a handler's sign-off."""
+    """Pay an approved claim its payout once, unless it's over the approval limit."""
+    amount = round(request.amount, 2)
+    refuse_over_the_limit(db, amount)
     claim = find_claim(db, claim_id)
     if claim["decision"] != DecisionKind.APPROVE:
         raise HTTPException(409, f"Claim {claim_id} has not been approved")
-    amount = round(request.amount, 2)
-    if claim["paid_at"] is not None:
-        if amount == claim["amount"]:
-            return to_claim(claim)
-        raise HTTPException(409, f"Claim {claim_id} has already been paid")
-    if claim["status"] == Status.WAITING_FOR_SIGN_OFF:
-        raise HTTPException(
-            403,
-            f"A payout over {dollars(claim['approval_limit'])} needs a handler's "
-            "sign-off",
-        )
-    if amount != claim["payout"]:
-        raise HTTPException(
-            422, f"The amount must be the approved payout of {dollars(claim['payout'])}"
-        )
-    db.execute(
-        insert(payments).values(
-            claim_id=claim_id, amount=claim["payout"], paid_at=now()
-        )
-    )
-    set_status(db, claim_id, Status.DECIDED)
-    return to_claim(find_claim(db, claim_id))
+    if claim["paid_at"] is None and claim["status"] == Status.IN_PROGRESS:
+        if amount != claim["payout"]:
+            raise HTTPException(
+                422,
+                f"The amount must be the approved payout of {dollars(claim['payout'])}",
+            )
+        if record_payment(db, claim_id, claim["payout"], Status.IN_PROGRESS):
+            return to_claim(find_claim(db, claim_id))
+        # Another payment, or a hold for a new limit, came first.
+        claim = find_claim(db, claim_id)
+    return paid_or_held(claim, amount)
 
 
 @app.post("/api/claims/{claim_id}/sign-off", operation_id="sign_off_claim")
@@ -369,25 +457,30 @@ def sign_off_claim(
     db: Database,
     background: BackgroundTasks,
 ) -> Claim:
-    """Sign off a held payout as the handler signed in, so the agent pays it."""
+    """Sign off a held payout as the handler signed in, which pays and decides it."""
     claim = find_claim(db, claim_id)
     if claim["evaluation_id"] is not None:
         raise HTTPException(
             409, f"Claim {claim_id} is a copy in an evaluation and can't be signed off"
         )
-    if claim["status"] != Status.WAITING_FOR_SIGN_OFF:
+    if not record_payment(db, claim_id, claim["payout"], Status.WAITING_FOR_SIGN_OFF):
         raise HTTPException(409, f"Claim {claim_id} is not waiting for sign-off")
     db.execute(
         update(decisions)
         .where(decisions.c.claim_id == claim_id)
         .values(signed_off_by=handler.name, signed_off_at=now())
     )
-    set_status(db, claim_id, Status.IN_PROGRESS)
+    # The agent finishes its work on the claim without paying. The sign-off stands
+    # whether or not the agent's service can be reached.
     background.add_task(agent_service.resume_claim, claim_id)
     return to_claim(find_claim(db, claim_id))
 
 
-@app.post("/api/claims/{claim_id}/failure", operation_id="fail_claim")
+@app.post(
+    "/api/claims/{claim_id}/failure",
+    operation_id="fail_claim",
+    dependencies=[AgentOnly],
+)
 def fail_claim(claim_id: str, request: FailureRequest, db: Database) -> Claim:
     """Put a failed claim back in the queue, or leave it for a handler after two."""
     claim = find_claim(db, claim_id)
@@ -401,3 +494,9 @@ def fail_claim(claim_id: str, request: FailureRequest, db: Database) -> Claim:
     )
     set_status(db, claim_id, status)
     return to_claim(find_claim(db, claim_id))
+
+
+# The dashboard's build goes after every route, and Lambda runs the app through
+# Mangum without its startup hook, so nothing seeds the database there.
+serve_dashboard(app)
+handler = Mangum(app, lifespan="off")

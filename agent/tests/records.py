@@ -13,6 +13,15 @@ def steps_of(client, claim_id):
     return client.get(f"/api/claims/{claim_id}/steps").json()
 
 
+def agent_steps_of(client, claim_id):
+    """The claim agent's steps on a claim, after the security check's, which passed
+    it."""
+    check, *steps = steps_of(client, claim_id)
+    assert check["kind"] == "security_check"
+    assert check["content"].startswith("Passed: ")
+    return steps
+
+
 def evaluations(client):
     return client.get("/api/evaluations").json()
 

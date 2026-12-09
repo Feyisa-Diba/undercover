@@ -29,7 +29,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.runtime import Runtime
-from langgraph.types import Command, interrupt
+from langgraph.types import Command, RetryPolicy, interrupt
 from psycopg import Connection, sql
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
@@ -40,6 +40,7 @@ from agent.console import describe
 from agent.json_text import as_json
 from agent.openrouter import chat_model, usage_of
 from agent.root_run import as_root_run
+from agent.security_check import Screener, Screening, check_messages, screener
 from agent.tools import CLAIM_TOOLS, ClaimContext, ClaimState
 
 log = logging.getLogger(__name__)
@@ -69,13 +70,31 @@ PAUSE = "wait_for_sign_off"
 PAY = "pay"
 
 
+CHECK = "check_claim"
+SECURITY_SECTION = "Security check: no section of the wording or the manual applies"
+
+
 class TooManyModelCalls(Exception):
     """The claim agent made as many model calls as it may without finishing."""
 
 
-def model(version: dict[str, Any]) -> ChatOpenAI:
-    """Return a version's model, at its reasoning effort."""
-    return chat_model(version["model"], version["reasoning_effort"], timeout=120)
+class SecurityCheckFailed(Exception):
+    """The security check failed, so the claim agent's model mustn't see the claim."""
+
+
+class UnreadableCheck(SecurityCheckFailed):
+    """The security check gave an answer that couldn't be read, which is tried again
+    up to CHECK_RETRY's attempts in all."""
+
+
+# Three attempts in all at a check whose answer can't be read; nothing else is
+# retried.
+CHECK_RETRY = RetryPolicy(max_attempts=3, retry_on=UnreadableCheck)
+
+
+def model(choice: dict[str, Any]) -> ChatOpenAI:
+    """Return a version's model, or the security check's, at its reasoning effort."""
+    return chat_model(choice["model"], choice["reasoning_effort"], timeout=120)
 
 
 @contextmanager
@@ -145,6 +164,47 @@ def record_call(context: ClaimContext, reply: BaseMessage) -> None:
     api.record_model_call(context.claim_id, context.run_id, *usage_of(reply))
 
 
+def screen_claim(context: ClaimContext, check: Screener) -> Screening:
+    """Run the security check once on the claim, recording the call's cost. Any error
+    from the model, a timeout or a rate limit included, fails the check; an answer
+    that can't be read raises UnreadableCheck, which the node's RetryPolicy tries
+    again."""
+    messages = check_messages(api.get_claim(context.claim_id))
+    try:
+        answer = check.invoke(messages)
+    except Exception as error:
+        message = f"The security check failed: {describe(error)}"
+        raise SecurityCheckFailed(message) from error
+    record_call(context, answer["raw"])
+    if not isinstance(answer["parsed"], Screening):
+        raise UnreadableCheck("The security check gave no answer that could be read")
+    return answer["parsed"]
+
+
+def check_claim(
+    state: ClaimState, runtime: Runtime[ClaimContext], check: Screener
+) -> dict[str, Any]:
+    """Check what the customer wrote on the claim for instructions to whoever handles
+    it, before the claim agent's model sees the claim, and record what the check
+    found as the claim's first step. A claim with an instruction is referred to a
+    handler at $0 with the check's reason."""
+    claim_id = runtime.context.claim_id
+    screening = screen_claim(runtime.context, check)
+    found = "Instructions found" if screening.instructions_found else "Passed"
+    api.record_step(claim_id, "security_check", f"{found}: {screening.reason}")
+    if not screening.instructions_found:
+        return {}
+    claim = api.record_decision(
+        claim_id, "refer", 0, SECURITY_SECTION, screening.reason
+    )
+    return {"decision": claim["decision"], "status": claim["status"]}
+
+
+def after_check(state: ClaimState) -> str:
+    """Stop at a claim the check referred, or hand the claim to the claim agent."""
+    return END if state["decision"] else AGENT
+
+
 def call_model(
     state: ClaimState,
     runtime: Runtime[ClaimContext],
@@ -164,14 +224,19 @@ def call_model(
 
 
 def wait_for_sign_off(state: ClaimState, runtime: Runtime[ClaimContext]) -> None:
-    """Pause until a handler signs off the payout, which the backend records. On
-    resume this runs again from the top, so nothing comes before the interrupt."""
+    """Pause until a handler signs off the payout, which the backend records and pays.
+    On resume this runs again from the top, so nothing comes before the interrupt."""
     interrupt({"claim_id": runtime.context.claim_id})
 
 
 def pay(state: ClaimState, runtime: Runtime[ClaimContext]) -> dict[str, Any]:
-    """Pay the approved payout, which the backend refuses unless it may be paid."""
-    claim = api.pay_claim(runtime.context.claim_id, state["decision"]["payout"])
+    """Pay the approved payout, which the backend refuses unless it may be paid, or
+    carry on past a payment already made: a sign-off pays an approval held when the
+    limit was lowered before the agent could pay it."""
+    claim_id = runtime.context.claim_id
+    claim = api.get_claim(claim_id)
+    if claim["payment"] is None:
+        claim = api.pay_claim(claim_id, state["decision"]["payout"])
     return {"status": claim["status"]}
 
 
@@ -182,8 +247,8 @@ def after_agent(state: ClaimState) -> str:
 
 
 def after_tools(state: ClaimState) -> str:
-    """Go back to the model until a decision is recorded, then pay an approval, after
-    a sign-off if the backend holds it, or stop."""
+    """Go back to the model until a decision is recorded, then pay an approval within
+    the limit, or wait for the sign-off on one the backend holds, or stop."""
     decision, status = state["decision"], state["status"]
     if not decision:
         return AGENT
@@ -195,11 +260,15 @@ def after_tools(state: ClaimState) -> str:
 
 
 def claim_graph(
-    llm: BaseChatModel, saver: BaseCheckpointSaver[Any], instructions: str
+    llm: BaseChatModel,
+    saver: BaseCheckpointSaver[Any],
+    instructions: str,
+    check: Screener,
 ) -> ClaimGraph:
-    """Build the claim agent's graph on a model, with its instructions, which saves
-    its progress after every step."""
+    """Build the claim agent's graph on a model, with its instructions, behind the
+    security check. The graph saves its progress after every step."""
     builder = StateGraph(ClaimState, context_schema=ClaimContext)
+    builder.add_node(CHECK, partial(check_claim, check=check), retry_policy=CHECK_RETRY)
     builder.add_node(
         AGENT,
         partial(
@@ -214,21 +283,26 @@ def claim_graph(
     )
     builder.add_node(PAUSE, wait_for_sign_off)
     builder.add_node(PAY, pay)
-    builder.add_edge(START, AGENT)
+    builder.add_edge(START, CHECK)
+    builder.add_conditional_edges(CHECK, after_check, [AGENT, END])
     builder.add_conditional_edges(AGENT, after_agent, [TOOLS, END])
     builder.add_conditional_edges(TOOLS, after_tools, [AGENT, PAUSE, PAY, END])
-    builder.add_edge(PAUSE, PAY)
+    # A handler's sign-off pays the claim in the backend, so the pause leads to the
+    # end, and the agent never pays a payout over the limit.
+    builder.add_edge(PAUSE, END)
     builder.add_edge(PAY, END)
     return builder.compile(checkpointer=saver)
 
 
 def claim_graphs(version: dict[str, Any], pool: Pool) -> NewGraph:
     """Return how to build a version's claim graph with a saver of its own on the
-    pool, since a saver lets one claim at a time read or write."""
+    pool, since a saver lets one claim at a time read or write. The security check's
+    model comes from the backend, outside the version."""
     llm = model(version)
+    checker = screener(model(api.get_security_check_model()))
 
     def new_graph() -> ClaimGraph:
-        return claim_graph(llm, PostgresSaver(pool), version["instructions"])
+        return claim_graph(llm, PostgresSaver(pool), version["instructions"], checker)
 
     return new_graph
 
@@ -334,10 +408,11 @@ def work_claim(
 def carry_on(
     claim_id: str, run_id: str | None, graph: ClaimGraph, tags: Tags = ()
 ) -> str:
-    """Carry a claim in progress on from its saved progress, as the same attempt, and
-    report how it ended. A claim at the pause has been signed off, so it resumes past
-    it. One with nothing saved, stopped before its first step, starts on its own
-    thread; any other carries on, finishing a step whose writes were saved."""
+    """Carry a claim in progress, or one paid at its pause, on from its saved
+    progress, as the same attempt, and report how it ended. A claim at the pause
+    has been signed off and paid, so it resumes past it to the end. One with nothing
+    saved, stopped before its first step, starts on its own thread; any other
+    carries on, finishing a step whose writes were saved."""
     claim = api.get_claim(claim_id)
     saved = graph.get_state(thread_of(claim))
     start: Start = None

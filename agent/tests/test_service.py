@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent import api, harness, service
+from agent.connection import MissingKey
 from agent.tests.dispatching import new_dispatch
 from agent.tests.queue_setup import leave_waiting
 from agent.tests.records import claim_of, steps_of
@@ -34,51 +35,34 @@ def test_health():
     assert TestClient(service.app).get("/api/health").json() == {"status": "ok"}
 
 
-def test_a_sign_off_picks_the_claim_up_and_pays_it_once(
-    client, serve, agent_calls, traces
+def test_after_a_sign_off_pays_the_claim_the_agent_finishes_without_paying(
+    client, serve, agent_calls, traces, monkeypatch
 ):
     model, saver = stub(*decide("approve", 1350.0)), InMemorySaver()
     harness.work_claim("CLM-1002", None, graph_on(model, saver))
-    signed = sign_off(client, "CLM-1002")
+    paused = graph_on(model, saver).get_state(
+        harness.thread_of(claim_of(client, "CLM-1002"))
+    )
+    assert paused.next == (harness.PAUSE,)
+    paid = sign_off(client, "CLM-1002").json()
     assert agent_calls == [("/api/claims/CLM-1002/resume", None)]
 
+    payments = []
+    monkeypatch.setattr(api, "pay_claim", lambda *args: payments.append(args))
     agent = serve(model, saver)
-    response = resume(agent, "CLM-1002")
-    assert response.status_code == 202
+    assert resume(agent, "CLM-1002").status_code == 202
+    assert payments == []
     claim = claim_of(client, "CLM-1002")
     assert claim["status"] == "decided"
-    assert claim["payment"]["amount"] == 1350.0
-    assert claim["payment"]["signed_off_by"] == "Dana Whitfield"
-    signed_off_at = signed.json()["decision"]["signed_off_at"]
-    assert claim["payment"]["signed_off_at"] == signed_off_at
+    assert claim["payment"] == paid["payment"]
+    finished = graph_on(model, saver).get_state(harness.thread_of(claim))
+    assert finished.next == ()
     assert len(model.prompts) == 2
     session = f"CLM-1002:{claim['thread_id']}"
     assert [(t["langfuse_session_id"], t["langfuse_trace_name"]) for t in traces] == [
         (session, "Work claim"),
         (session, "Carry on"),
     ]
-
-    assert resume(agent, "CLM-1002").status_code == 409
-    assert claim_of(client, "CLM-1002")["payment"] == claim["payment"]
-
-
-def test_a_claim_is_kept_from_dispatches_while_it_is_resumed(
-    client, serve, monkeypatch
-):
-    model, saver = stub(*decide("approve", 1350.0)), InMemorySaver()
-    harness.work_claim("CLM-1002", None, graph_on(model, saver))
-    sign_off(client, "CLM-1002")
-    seen = []
-    carry_on = service.carry_on
-
-    def watch(claim_id, run_id, graph):
-        seen.append(set(service.resuming))
-        return carry_on(claim_id, run_id, graph)
-
-    monkeypatch.setattr(service, "carry_on", watch)
-    assert resume(serve(model, saver), "CLM-1002").status_code == 202
-    assert seen == [{"CLM-1002"}]
-    assert service.resuming == set()
 
 
 def test_a_claim_waiting_for_sign_off_is_not_picked_up(client, serve):
@@ -88,7 +72,7 @@ def test_a_claim_waiting_for_sign_off_is_not_picked_up(client, serve):
     response = resume(serve(model, saver), "CLM-1002")
     assert response.status_code == 409
     assert response.json()["detail"] == (
-        "Claim CLM-1002 has no sign-off waiting to be paid"
+        "Claim CLM-1002 hasn't been signed off and paid"
     )
     assert claim_of(client, "CLM-1002")["status"] == "waiting_for_sign_off"
     assert steps_of(client, "CLM-1002") == before
@@ -137,8 +121,6 @@ def test_one_run_at_a_time(client, serve, held_run):
     first = threading.Thread(target=start_dispatch, args=(agent, 3))
     first.start()
     assert held_run.working.wait(5)
-    [resuming] = held_run.resuming
-    assert resuming is service.resuming
 
     refused = start_dispatch(agent, 3)
     assert refused.status_code == 409
@@ -157,7 +139,7 @@ def test_a_dispatch_whose_dispatcher_fails_is_stopped(client, serve, monkeypatch
     leave_waiting()
     work_run = service.work_run
 
-    def broken(run, work, resuming):
+    def broken(run, work):
         raise RuntimeError("The backend is unreachable")
 
     monkeypatch.setattr(service, "work_run", broken)
@@ -176,6 +158,16 @@ def test_starting_the_service_stops_the_runs_left_running(client, monkeypatch):
     with TestClient(service.app):
         dispatch = latest_dispatch(client)
         assert (dispatch["run_id"], dispatch["status"]) == (run_id, "stopped")
+
+
+def test_the_service_wont_start_without_the_agents_key(monkeypatch):
+    monkeypatch.delenv("UNDERCOVER_API_KEY")
+    monkeypatch.setattr(service, "checkpoint_pool", lambda: nullcontext(object()))
+    with (
+        pytest.raises(MissingKey, match="UNDERCOVER_API_KEY is missing"),
+        TestClient(service.app),
+    ):
+        pass
 
 
 def test_a_dispatch_works_on_the_current_version(client, serve):

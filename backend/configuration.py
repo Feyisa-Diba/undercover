@@ -1,16 +1,25 @@
 """The backend's operations on the claim agent's configuration: its versions, for the
-claim agent and for the Configuration page, and the platform's settings and the
-models allowed, for the Settings page."""
+claim agent and for the Configuration page, the security check's model, which no
+version changes, and the platform's settings and the models allowed, for the Settings
+page."""
 
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import Connection, RowMapping, insert, select
+from sqlalchemy import Connection, RowMapping, insert, select, update
 
-from backend.database import now, settings, versions
-from backend.dependencies import Database, senior
+from backend.database import (
+    claims,
+    decisions,
+    now,
+    payments,
+    settings,
+    versions,
+)
+from backend.dependencies import AgentOnly, Database, HandlerOnly, senior
 from backend.diffs import diff
 from backend.documents import contents
+from backend.free_models import model_or_free
 from backend.lookups import (
     allowed_models,
     current_settings,
@@ -20,10 +29,13 @@ from backend.lookups import (
 from backend.models import (
     ClaimAgentVersion,
     Configuration,
+    DecisionKind,
     Handler,
+    ModelChoice,
     Settings,
     SettingsPage,
     SettingsValues,
+    Status,
     VersionDetails,
     VersionScores,
     VersionStatus,
@@ -34,6 +46,10 @@ from backend.scoreboard import expected_answers, scores_of_versions, version_sco
 router = APIRouter()
 
 ChangesTheSettings = Annotated[Handler, Depends(senior("change the settings"))]
+
+# The model that checks each claim for instructions hidden in it, before the claim
+# agent's model sees the claim.
+SECURITY_CHECK_MODEL = ("openai/gpt-6-luna", "none")
 
 
 def with_contents(db: Connection, instructions: str) -> str:
@@ -81,19 +97,38 @@ def summary_of(
     )
 
 
-@router.get("/api/versions/current", operation_id="get_current_version")
+@router.get(
+    "/api/versions/current",
+    operation_id="get_current_version",
+    dependencies=[AgentOnly],
+)
 def get_current_version(db: Database) -> ClaimAgentVersion:
     """Get the current version of the claim agent: its instructions and its model."""
     return for_the_claim_agent(db, version_row(db, current_version_number(db)))
 
 
-@router.get("/api/versions/{number}", operation_id="get_version")
+@router.get(
+    "/api/versions/{number}", operation_id="get_version", dependencies=[AgentOnly]
+)
 def get_version(number: int, db: Database) -> ClaimAgentVersion:
     """Get one version of the claim agent: its instructions and its model."""
     return for_the_claim_agent(db, version_row(db, number))
 
 
-@router.get("/api/configuration", operation_id="get_configuration")
+@router.get(
+    "/api/security-check/model",
+    operation_id="get_security_check_model",
+    dependencies=[AgentOnly],
+)
+def get_security_check_model() -> ModelChoice:
+    """Get the model that checks claims for instructions, at its reasoning effort."""
+    model, reasoning_effort = model_or_free(*SECURITY_CHECK_MODEL)
+    return ModelChoice(model=model, reasoning_effort=reasoning_effort)
+
+
+@router.get(
+    "/api/configuration", operation_id="get_configuration", dependencies=[HandlerOnly]
+)
 def get_configuration(db: Database) -> Configuration:
     """Get the claim agent's versions, newest first, with what each changed."""
     current = current_version_number(db)
@@ -109,7 +144,11 @@ def get_configuration(db: Database) -> Configuration:
     )
 
 
-@router.get("/api/configuration/versions/{number}", operation_id="get_version_details")
+@router.get(
+    "/api/configuration/versions/{number}",
+    operation_id="get_version_details",
+    dependencies=[HandlerOnly],
+)
 def get_version_details(number: int, db: Database) -> VersionDetails:
     """Get one version in full, with its diff from the version it was based on."""
     row = version_row(db, number)
@@ -123,7 +162,7 @@ def get_version_details(number: int, db: Database) -> VersionDetails:
     )
 
 
-@router.get("/api/settings", operation_id="get_settings")
+@router.get("/api/settings", operation_id="get_settings", dependencies=[HandlerOnly])
 def get_settings(db: Database) -> SettingsPage:
     """Get the settings in force, every change with who made it, and the models."""
     query = select(settings).order_by(settings.c.number.desc())
@@ -148,4 +187,31 @@ def change_settings(
             changed_at=now(),
         )
     )
+    hold_over_the_limit(db, request.approval_limit)
     return get_settings(db)
+
+
+def hold_over_the_limit(db: Connection, limit: float) -> None:
+    """Hold for a handler's sign-off every approval in the queue still waiting to be
+    paid with a payout over the approval limit, naming the limit: the agent can't
+    pay it, and no payment over the limit is made without a sign-off. An approval
+    being paid as this runs is either paid first or held, never both."""
+    over = select(decisions.c.claim_id).where(
+        decisions.c.decision == DecisionKind.APPROVE, decisions.c.payout > limit
+    )
+    held = db.execute(
+        update(claims)
+        .where(
+            claims.c.status == Status.IN_PROGRESS,
+            claims.c.evaluation_id.is_(None),
+            claims.c.claim_id.in_(over),
+            claims.c.claim_id.not_in(select(payments.c.claim_id)),
+        )
+        .values(status=Status.WAITING_FOR_SIGN_OFF)
+        .returning(claims.c.claim_id)
+    )
+    db.execute(
+        update(decisions)
+        .where(decisions.c.claim_id.in_(held.scalars().all()))
+        .values(approval_limit=limit)
+    )

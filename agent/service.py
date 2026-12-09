@@ -19,7 +19,7 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from pydantic import BaseModel, Field
 
 from agent import api, improver, improver_api
-from agent.connection import Refused
+from agent.connection import Refused, require_key
 from agent.console import describe, show_reports
 from agent.dispatcher import WorkInRun, work_run
 from agent.harness import (
@@ -46,7 +46,9 @@ log = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Keep the checkpoint pool open while the service runs, after marking the runs
     an earlier service left running as stopped, and its rounds, unless a round
-    waits for a handler: the improver's progress is saved."""
+    waits for a handler: the improver's progress is saved. Refuse to start without
+    the agent's API key."""
+    require_key()
     show_reports()
     with checkpoint_pool() as pool:
         app.state.pool = pool
@@ -85,8 +87,6 @@ class OneAtATime:
 
 
 one_at_a_time = OneAtATime()
-# The claims being resumed after a sign-off, which a dispatch leaves alone.
-resuming: set[str] = set()
 
 
 @app.exception_handler(Refused)
@@ -159,7 +159,7 @@ def claim_work(run: dict[str, Any], claim_agents: ClaimAgents) -> WorkInRun:
 
 def evaluate(run: dict[str, Any], claim_agents: ClaimAgents) -> None:
     """Work one of a round's evaluations through the dispatcher."""
-    work_run(run, claim_work(run, claim_agents), resuming)
+    work_run(run, claim_work(run, claim_agents))
 
 
 def work_in_background(
@@ -169,7 +169,7 @@ def work_in_background(
     dispatcher fails is marked stopped."""
     try:
         run = create()
-        work_run(run, claim_work(run, claim_agents), resuming)
+        work_run(run, claim_work(run, claim_agents))
     except Exception:
         log.exception("The run stopped")
         api.stop_runs()
@@ -275,24 +275,20 @@ def start_dispatch(
 
 
 def resume(claim_id: str, claim_agents: ClaimAgents) -> None:
-    """Carry a signed-off claim on with the current version, keeping dispatches away
-    from it meanwhile."""
-    try:
-        carry_on(claim_id, None, claim_agents(api.get_current_version())())
-    finally:
-        resuming.discard(claim_id)
+    """Carry a signed-off claim on with the current version, past its pause to the
+    end of its work. A dispatch never takes the claim meanwhile: it's decided."""
+    carry_on(claim_id, None, claim_agents(api.get_current_version())())
 
 
 @app.post("/api/claims/{claim_id}/resume", operation_id="resume_claim", status_code=202)
 def resume_claim(
     claim_id: str, claim_agents: ClaimAgentsDep, background: BackgroundTasks
 ) -> dict[str, str]:
-    """Pick a claim back up after a handler's sign-off, without waiting for it."""
+    """Finish the agent's work on a claim paid by its sign-off, without waiting."""
     claim = api.get_claim(claim_id)
     signed_off = claim["decision"] and claim["decision"]["signed_off_by"]
-    if claim["status"] != api.Status.IN_PROGRESS or not signed_off:
-        raise HTTPException(409, f"Claim {claim_id} has no sign-off waiting to be paid")
-    resuming.add(claim_id)
+    if not signed_off or claim["payment"] is None:
+        raise HTTPException(409, f"Claim {claim_id} hasn't been signed off and paid")
     background.add_task(resume, claim_id, claim_agents)
     return ACCEPTED
 

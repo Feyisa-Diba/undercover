@@ -1,9 +1,12 @@
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from backend.database import decisions, engine
+from backend import main
+from backend.database import claims, decisions, engine, payments
 from backend.tests.claim_requests import decide, pay, sign_off, start
+from backend.tests.rows import count
+from backend.tests.settings_requests import change_settings
 from backend.tests.sign_in import MARCUS
 
 
@@ -160,30 +163,42 @@ def test_over_the_limit_waits_for_sign_off(client):
     response = pay(client, "CLM-1002", 1350.0)
     assert response.status_code == 403
     assert response.json()["detail"] == (
-        "A payout over $1,000.00 needs a handler's sign-off"
+        "A payment over $1,000.00 needs a handler's sign-off"
     )
     assert client.get("/api/claims/CLM-1002").json()["payment"] is None
 
 
-def test_a_sign_off_is_recorded_and_the_agent_is_told(client, agent_calls):
+def test_a_payment_over_the_limit_is_refused_before_the_claim_is_looked_at(client):
+    # CLM-1901 was never started, let alone approved.
+    response = pay(client, "CLM-1901", 4800.0)
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "A payment over $1,000.00 needs a handler's sign-off"
+    )
+    assert pay(client, "CLM-9999", 4800.0).status_code == 403
+    change_settings(client, approval_limit=5000.0)
+    assert pay(client, "CLM-1901", 6000.0).json()["detail"] == (
+        "A payment over $5,000.00 needs a handler's sign-off"
+    )
+
+
+def test_a_sign_off_pays_the_claim_once_and_the_agent_is_told(client, agent_calls):
     start(client, "CLM-1002")
     decide(client, "CLM-1002", "approve", 1350.0)
-    claim = sign_off(client, "CLM-1002").json()
-    assert (claim["status"], claim["payment"]) == ("in_progress", None)
-    assert claim["decision"]["signed_off_by"] == "Dana Whitfield"
-    signed_off_at = claim["decision"]["signed_off_at"]
-    assert signed_off_at
-    assert agent_calls == [("/api/claims/CLM-1002/resume", None)]
-
-    assert pay(client, "CLM-1002", 1300.0).status_code == 422
-    paid = pay(client, "CLM-1002", 1350.0).json()
+    paid = sign_off(client, "CLM-1002").json()
     assert paid["status"] == "decided"
+    assert paid["decision"]["signed_off_by"] == "Dana Whitfield"
+    signed_off_at = paid["decision"]["signed_off_at"]
+    assert signed_off_at
     assert paid["payment"]["amount"] == 1350.0
     assert (paid["payment"]["signed_off_by"], paid["payment"]["signed_off_at"]) == (
         "Dana Whitfield",
         signed_off_at,
     )
+    assert agent_calls == [("/api/claims/CLM-1002/resume", None)]
+
     assert sign_off(client, "CLM-1002").status_code == 409
+    assert count(payments) == 1
     assert agent_calls == [("/api/claims/CLM-1002/resume", None)]
 
 
@@ -217,8 +232,8 @@ def test_a_sign_off_stands_when_the_agent_cant_be_reached(
     response = sign_off(client, "CLM-1002")
     assert response.status_code == 200
     claim = client.get("/api/claims/CLM-1002").json()
-    assert claim["status"] == "in_progress"
-    assert claim["decision"]["signed_off_by"] == "Dana Whitfield"
+    assert claim["status"] == "decided"
+    assert claim["payment"]["signed_off_by"] == "Dana Whitfield"
     assert [(r.levelname, r.message) for r in caplog.records] == [
         (
             "WARNING",
@@ -259,3 +274,46 @@ def test_declines_and_referrals_are_decided_and_unpaid(client, decision):
 def test_pay_needs_an_approval(client):
     start(client, "CLM-1001")
     assert pay(client, "CLM-1001", 420.0).status_code == 409
+
+
+def test_of_two_payments_at_once_only_one_pays(client, monkeypatch):
+    start(client, "CLM-1001")
+    decide(client, "CLM-1001", "approve", 420.0)
+    record_payment = main.record_payment
+
+    def another_pays_first(db, claim_id, amount, before):
+        assert record_payment(db, claim_id, amount, before)
+        return record_payment(db, claim_id, amount, before)
+
+    monkeypatch.setattr(main, "record_payment", another_pays_first)
+    response = pay(client, "CLM-1001", 420.0)
+    assert response.status_code == 200
+    assert response.json()["payment"]["amount"] == 420.0
+    assert count(payments) == 1
+
+
+def test_a_payment_beaten_by_a_hold_is_refused(client, monkeypatch):
+    start(client, "CLM-1001")
+    decide(client, "CLM-1001", "approve", 420.0)
+    record_payment = main.record_payment
+
+    def held_first(db, claim_id, amount, before):
+        db.execute(
+            update(claims)
+            .where(claims.c.claim_id == claim_id)
+            .values(status="waiting_for_sign_off")
+        )
+        db.execute(
+            update(decisions)
+            .where(decisions.c.claim_id == claim_id)
+            .values(approval_limit=400.0)
+        )
+        return record_payment(db, claim_id, amount, before)
+
+    monkeypatch.setattr(main, "record_payment", held_first)
+    response = pay(client, "CLM-1001", 420.0)
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "A payment over $400.00 needs a handler's sign-off"
+    )
+    assert count(payments) == 0

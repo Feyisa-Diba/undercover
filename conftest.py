@@ -12,7 +12,14 @@ from backend import agent_service, auth, judge
 from backend.database import engine, seed
 from backend.main import app
 from backend.tests.judging import JUDGE_URL, answer
-from backend.tests.sign_in import PUBLIC_KEYS, SUPABASE_URL
+from backend.tests.sign_in import (
+    AGENT_KEY,
+    DANA,
+    PUBLIC_KEYS,
+    SUPABASE_URL,
+    WITH_THE_KEY,
+    signed_in,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +31,13 @@ def database(tmp_path, monkeypatch):
     monkeypatch.setenv("UNDERCOVER_DB", str(path))
     seed(engine())
     return path
+
+
+@pytest.fixture(autouse=True)
+def agent_key(monkeypatch):
+    """Give the backend and the agent the tests' own API key."""
+    monkeypatch.setenv("UNDERCOVER_API_KEY", AGENT_KEY)
+    return AGENT_KEY
 
 
 @pytest.fixture(autouse=True)
@@ -97,4 +111,14 @@ def agent_calls(agent_answers):
 
 @pytest.fixture
 def client():
+    """A client of the backend that plays both its callers: it sends the agent's API
+    key, as the agent does, and Dana's sign-in, as the dashboard does. A request can
+    sign in as someone else with its own headers. The guards' own tests use
+    `anyone`."""
+    return TestClient(app, headers=WITH_THE_KEY | signed_in(DANA))
+
+
+@pytest.fixture
+def anyone():
+    """A client of the backend with no key and no sign-in."""
     return TestClient(app)

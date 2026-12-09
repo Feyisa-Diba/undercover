@@ -42,11 +42,16 @@ def traces(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_waits(monkeypatch):
-    """Take the waits out of the dispatcher's RetryPolicy, keeping its tries, so the
-    tests never sleep through the backoff. Returns the real policy."""
+    """Take the waits out of the dispatcher's and the security check's RetryPolicy,
+    keeping their tries, so the tests never sleep through the backoff. Returns the
+    dispatcher's real policy."""
     real = dispatcher.RETRY
     monkeypatch.setattr(
         dispatcher, "RETRY", real._replace(initial_interval=0, jitter=False)
+    )
+    check = harness.CHECK_RETRY
+    monkeypatch.setattr(
+        harness, "CHECK_RETRY", check._replace(initial_interval=0, jitter=False)
     )
     return real
 
@@ -79,12 +84,10 @@ def serve(versions_served):
 
 @dataclass
 class HeldRun:
-    """A run the service is working, held open until the test releases it, and the
-    claims being resumed that the service handed the dispatcher."""
+    """A run the service is working, held open until the test releases it."""
 
     working: threading.Event = field(default_factory=threading.Event)
     release: threading.Event = field(default_factory=threading.Event)
-    resuming: list[set[str]] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -96,11 +99,10 @@ def hold_runs(monkeypatch):
         held = HeldRun()
         work_run = service.work_run
 
-        def hold(run, work, resuming):
-            held.resuming.append(resuming)
+        def hold(run, work):
             held.working.set()
             held.release.wait(5)
-            return work_run(run, work, resuming)
+            return work_run(run, work)
 
         monkeypatch.setattr(service, "work_run", hold)
         return held

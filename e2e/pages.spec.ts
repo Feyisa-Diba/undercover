@@ -6,8 +6,8 @@ test("the queue lists every claim", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "Claims queue" }),
   ).toBeVisible();
-  await expect(page.locator("tbody tr")).toHaveCount(25);
-  const last = page.getByRole("row").filter({ hasText: "CLM-1025" });
+  await expect(page.locator("tbody tr")).toHaveCount(26);
+  const last = page.getByRole("row").filter({ hasText: "CLM-1901" });
   await expect(last.getByText("Waiting")).toBeVisible();
 });
 

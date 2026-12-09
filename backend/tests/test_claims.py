@@ -3,7 +3,7 @@ from backend import seed
 
 def test_list_claims(client):
     claims = client.get("/api/claims").json()
-    assert len(claims) == 25
+    assert len(claims) == 26
     assert [claim["claim_id"] for claim in claims] == sorted(
         claim["claim_id"] for claim in claims
     )
@@ -62,7 +62,7 @@ def test_unknown_ids(client):
 def test_seed_command(capsys):
     seed.main()
     assert capsys.readouterr().out == (
-        "Seeded 25 claims, 50 policies, 49 customers and 3 handlers "
+        "Seeded 26 claims, 51 policies, 50 customers and 3 handlers "
         "into undercover.db, with 25 held-out claims and 50 handlers' decisions "
         "for evaluations, and version 1 of the configuration and of the recipe\n"
     )

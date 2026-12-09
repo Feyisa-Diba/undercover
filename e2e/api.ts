@@ -5,12 +5,16 @@ import type {
   Improvement,
   Run,
 } from "../dashboard/src/api";
-import { HANDLERS } from "./handlers";
-import { AGENT_STAND_IN } from "./servers";
+import { HANDLERS, TEST_PASSWORD } from "./handlers";
+import { AGENT_KEY, AGENT_STAND_IN, AUTH_STAND_IN } from "./servers";
 
 // Stands in for the agent's service and its claim agents, with one function for
-// each backend operation the tests use, sent through the dashboard's proxy.
+// each backend operation the tests use, sent through the dashboard's proxy with
+// the agent's API key. Finishing a round first reads the Improvement page's data,
+// which only a signed-in handler can, so that read signs in as Dana Whitfield.
 type Request = APIRequestContext;
+
+const WITH_THE_KEY = { "X-API-Key": AGENT_KEY };
 
 const claimPath = (claimId: string) =>
   `/api/claims/${encodeURIComponent(claimId)}`;
@@ -22,9 +26,25 @@ async function send(
   path: string,
   data: object = {},
 ) {
-  const response = await request.fetch(path, { method, data });
+  const response = await request.fetch(path, {
+    method,
+    data,
+    headers: WITH_THE_KEY,
+  });
   await expect(response).toBeOK();
   return response;
+}
+
+// The headers of a request from Dana Whitfield, signed in through the Auth
+// stand-in, for the pages' reads the agent's key can't make.
+async function signedInAsDana(request: Request) {
+  const response = await request.post(
+    `${AUTH_STAND_IN}/auth/v1/token?grant_type=password`,
+    { data: { email: HANDLERS.dana.email, password: TEST_PASSWORD } },
+  );
+  await expect(response).toBeOK();
+  const { access_token } = (await response.json()) as { access_token: string };
+  return { Authorization: `Bearer ${access_token}` };
 }
 
 export const startClaim = (request: Request, claimId: string, thread: string) =>
@@ -50,7 +70,10 @@ export const recordDecision = (
 
 // Asks to pay a claim and returns the backend's answer, which may be a refusal.
 export const askToPay = (request: Request, claimId: string, amount: number) =>
-  request.post(`${claimPath(claimId)}/payment`, { data: { amount } });
+  request.post(`${claimPath(claimId)}/payment`, {
+    data: { amount },
+    headers: WITH_THE_KEY,
+  });
 
 export async function payClaim(
   request: Request,
@@ -186,7 +209,9 @@ export const finishRound = (request: Request, roundId: string) =>
 // Finishes the open round, if any, rejecting a proposal it's waiting on first,
 // so the next test can start one.
 export async function finishOpenRound(request: Request) {
-  const response = await request.get("/api/improvement");
+  const response = await request.get("/api/improvement", {
+    headers: await signedInAsDana(request),
+  });
   await expect(response).toBeOK();
   const { round } = (await response.json()) as Improvement;
   if (round?.status !== "open") return;
